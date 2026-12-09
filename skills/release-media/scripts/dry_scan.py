@@ -20,7 +20,8 @@ run. The records come from the box too, one file per prefix, each whole (a file 
 Three oracles, only diffed against:
   - the facts the box's records establish (`box_facts`): every publish record, every listing a release
     record names, every mix's video, the 13 older `publish:distrokid:<song>` records (listed, with their
-    store date) and the 7 older `youtube:<Spec id>:<format>` rows (scheduled or public);
+    store date; a song key drops a title's apostrophes) and the 7 older `youtube:<Spec id>:<format>`
+    rows that name a video (scheduled or public);
   - duplicates across releases: one video or one album found for two releases;
   - a hand-written file of facts known elsewhere (`--oracle`).
 And two simulations per row, so the owner's answers and freshness show: "None of these" pressed for the
@@ -93,6 +94,12 @@ def tokens(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", (text or "").casefold())
 
 
+def song_key_words(title: str) -> list[str]:
+    """A title's words as the older `publish:distrokid:<song>` keys spell them: apostrophes dropped, so
+    "Don't Stop" is `dont-stop`, not "don t stop"."""
+    return tokens(re.sub(r"['\u2019]", "", title or ""))
+
+
 def box_facts(records: list[dict]) -> dict:
     """What the box's records already establish, per release and per older song: an independent check."""
     facts: dict[str, dict] = {}
@@ -107,8 +114,10 @@ def box_facts(records: list[dict]) -> dict:
             old_distrokid[parts[2]] = {"release_saturday": data.get("release_saturday"), "status": data.get("status")}
         elif kind == "publish" and data.get("release") and data.get("video_id"):
             facts.setdefault(data["release"], {}).setdefault("recorded_videos", []).append(data["video_id"])
-        elif kind == "youtube" and len(parts) == 3:
+        elif kind == "youtube" and len(parts) == 3 and (data.get("videoId") or data.get("video_id")):
             # Older runs' upload state per format, scheduled ones included (`youtube:<Spec id>:<format>`).
+            # A row that names no video (`youtube:<Spec id>:state`, the release's stage and dates) is no
+            # upload, so it establishes nothing about the channel.
             facts.setdefault(parts[1], {}).setdefault("old_uploads", []).append(
                 {"format": parts[2], "privacy": data.get("privacy"), "publishAt": data.get("publishAt"),
                  "video_id": data.get("videoId") or data.get("video_id")})
@@ -171,16 +180,16 @@ def main() -> int:
 
     pages = [json.loads(Path(f).read_text(encoding="utf-8")) for f in a.list_page]
     listing = distrokid.read_list(pages, a.artist)
-    # The owner compares `rows_read` with the count My Music shows him, and `count_text` with the page:
-    # this is how the count wording is confirmed (distrokid.WORDING) before any read proves a list whole.
+    # The owner compares `rows_read` with the releases My Music shows him, and `toggle_text` with the list's
+    # button: My Music states no count, so the button's words are what proves the list whole.
     report["listing"] = {"verified": listing["verified"], "reason": listing.get("reason"),
                          "stated": listing.get("stated"), "rows_read": len(listing.get("rows") or []),
-                         "count_text": listing.get("count_text"),
+                         "toggle_text": listing.get("toggle_text"),
                          "wording_confirmed": bool(distrokid.WORDING.get("confirmed"))}
-    # The match is shown on the rows read whatever the count wording gives, so one dry scan settles both
-    # the wording and the matches (review 3, M4); "absent" counts only on a list proven whole.
+    # The match is shown on the rows read whether or not the list is proven whole, so one dry scan checks
+    # both the list and the matches (review 3, M4); "absent" counts only on a list proven whole.
     rows_for_match = listing.get("rows") or []
-    list_whole = listing.get("stated") == len(rows_for_match) or (not rows_for_match and listing.get("stated") == 0)
+    list_whole = bool(listing["verified"])
     title_diffs = []
     release_pages = dict(x.split("=", 1) for x in a.release_page)
     facts = box_facts(records)
@@ -312,7 +321,7 @@ def main() -> int:
             diffs.append({"spec": spec, "what": "not out, and the box's records say it is", "box": f, "scan": False})
     # The older per-song DistroKid records: each song must come back listed, on its store date.
     for slug, old in facts["old_distrokid"].items():
-        hits = [row for row in rows if tokens(row["title"]["read_under"]) == tokens(slug.replace("-", " "))]
+        hits = [row for row in rows if song_key_words(row["title"]["read_under"]) == tokens(slug.replace("-", " "))]
         if len(hits) != 1:
             diffs.append({"song": slug, "what": f"{len(hits)} releases carry this older record's song", "box": old})
             continue

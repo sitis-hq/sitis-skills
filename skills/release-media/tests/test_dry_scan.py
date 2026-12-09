@@ -1,11 +1,12 @@
 """`scripts/dry_scan.py`: every release of a project read once, read-only, against the box's own facts.
 
-Why these tests. The dry scan is what settles DistroKid's count wording and checks the matches before 227
-goes live; it ships with the skill, so the step that runs it on the box has it at the pinned commit
-(review 3, M5). It must show the matches even while the count wording does not parse, which is the case
-it exists to settle (M4); take a lone clean entry as the song's listing as the scan does (H6); read only
-the claims that name a video (H4); and compare each instance's name with Task 1's title, the title a
-release is read under (H5).
+Why these tests. The dry scan checks the matches and DistroKid's wording before 227 goes live; it ships
+with the skill, so the step that runs it on the box has it at the pinned commit (review 3, M5). It must
+show the matches even while the list is not proven whole (M4); take a lone clean entry as the song's
+listing as the scan does (H6); read only the claims that name a video (H4); and compare each instance's
+name with Task 1's title, the title a release is read under (H5). Its own check against the box's records
+must not raise differences the records do not hold: a stage row names no upload, and an older song key
+drops a title's apostrophes (both raised by the dry scan of 2026-12-09).
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
 sys.path.insert(0, str(HERE))
 
-from test_distrokid import A1, A2, ARTIST, row  # noqa: E402
+from test_distrokid import A1, A2, ARTIST, COLLAPSED, EXPANDED, live_row, row  # noqa: E402
 
 CHANNEL = "UC" + "b" * 22
 S1 = "11111111-1111-4111-8111-111111111111"
@@ -62,10 +63,13 @@ class DryScan(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         return json.loads((self.dir / "report.json").read_text())
 
-    def page(self, count_text: str) -> dict:
+    def page(self, toggle_text: str | None, rows: list | None = None) -> dict:
         return {"url": "https://distrokid.com/mymusic/", "status": 200, "has_next": False,
-                "text": f"My Music\n{ARTIST}\nSign out", "count_text": count_text,
-                "rows": [row(A1, "Night Bus"), row(A2, "Paper Moon")]}
+                "text": f"My Music\n{ARTIST}\nSign out", "toggle_text": toggle_text,
+                "rows": rows if rows is not None else [row(A1, "Night Bus"), row(A2, "Paper Moon")]}
+
+    def records(self, name: str, items: list) -> None:
+        (self.dir / "records" / f"{name}.json").write_text(json.dumps(items))
 
     def by_spec(self, report: dict) -> dict:
         return {r["spec"]: r for r in report["releases"]}
@@ -73,27 +77,49 @@ class DryScan(unittest.TestCase):
     def test_it_ships_with_the_skill(self):
         self.assertTrue((SKILL / "scripts" / "dry_scan.py").is_file())
 
-    def test_matches_are_shown_even_when_the_count_wording_does_not_parse(self):
-        rows = self.by_spec(self.scan(self.page("59 items in your catalogue")))
+    def test_matches_are_shown_even_when_the_list_is_not_proven_whole(self):
+        rows = self.by_spec(self.scan(self.page(COLLAPSED)))
         m = rows[S1]["distrokid_match"]
         self.assertEqual((m["result"], m["candidates"], m["list_whole"]), ("listed", [A1], False))
 
-    def test_a_lone_clean_entry_needs_its_release_page_whatever_the_count(self):
-        rows = self.by_spec(self.scan(self.page("59 items in your catalogue")))
+    def test_a_lone_clean_entry_needs_its_release_page_whether_or_not_the_list_is_whole(self):
+        rows = self.by_spec(self.scan(self.page(COLLAPSED)))
         self.assertEqual(rows[S1]["release_page_needed"], A1)
         self.assertNotEqual(rows[S1]["distrokid"]["state"], "absent")
 
     def test_only_the_claims_that_name_a_video_are_read(self):
-        report = self.scan(self.page("You have 2 releases"))
+        report = self.scan(self.page(EXPANDED))
         self.assertEqual(report["records"]["own"], 1)  # the one upload claim
 
     def test_the_instance_name_is_checked_against_task_ones_title(self):
-        report = self.scan(self.page("You have 2 releases"))
+        report = self.scan(self.page(EXPANDED))
         rows = self.by_spec(report)
         self.assertTrue(rows[S1]["title"]["agree"])
         self.assertFalse(rows[S2]["title"]["agree"])
         self.assertEqual([d["spec"] for d in report["title_diffs"]], [S2])
         self.assertEqual(rows[S2]["title"]["read_under"], "Paper Moon")  # Task 1's, as a real scan asks to
+
+    def test_an_expanded_live_list_is_whole_and_its_rows_match(self):
+        report = self.scan(self.page(EXPANDED, [live_row(A1, "Night Bus"), live_row(A2, "Paper Moon")]))
+        self.assertEqual((report["listing"]["verified"], report["listing"]["toggle_text"]), (True, EXPANDED))
+        m = self.by_spec(report)[S1]["distrokid_match"]
+        self.assertEqual((m["result"], m["candidates"], m["list_whole"]), ("listed", [A1], True))
+
+    def test_a_stage_row_names_no_upload(self):
+        # `youtube:<Spec id>:state` holds a release's stage and dates, never a video: it is no upload row.
+        self.records("youtube", [{"key": f"youtube:{S1}:state", "data": {"stage": "awaiting-approval"}}])
+        report = self.scan(self.page(EXPANDED))
+        self.assertEqual([d for d in report["box_fact_diffs"] if "youtube" in d["what"]], [])
+
+    def test_an_older_song_key_without_its_apostrophe_is_the_songs(self):
+        # `publish:distrokid:dont-stop` is "Don't Stop": the older runs dropped the apostrophe.
+        self.releases([{"spec": S1, "instance_name": "Don't Stop", "task_one_title": "Don't Stop",
+                        "audio_seconds": 200, "release": None}])
+        self.records("publish", [{"key": "publish:distrokid:dont-stop",
+                                  "data": {"release_saturday": "2026-10-24", "status": "published"}}])
+        report = self.scan(self.page(EXPANDED, [row(A1, "Don't Stop")]))
+        self.assertEqual([d for d in report["box_fact_diffs"] if "carry" in d["what"]], [])
+        self.assertEqual([d.get("spec") for d in report["box_fact_diffs"] if d.get("song") == "dont-stop"], [S1])
 
 
 if __name__ == "__main__":

@@ -1,18 +1,21 @@
 """The distributor's two pages, read from captured text: My Music, and one release's page.
 
 Only these two pages are read, by navigation; nothing on them is pressed or changed. A page arrives as
-the capture of `references/distrokid-capture.js` (`{url, status, text, rows, has_next}`): the page's
-visible text, and for every link that carries an `albumuuid`, the text of the largest block around it
-that holds no other release, so a row is found whatever the layout.
+the capture of `references/distrokid-capture.js` (`{url, status, text, rows, has_next, toggle_text}`):
+the page's visible text, for every link that carries an `albumuuid` the text of the largest block
+around it that holds no other release, so a row is found whatever the layout, and the words of the
+list's own "Show all releases" button.
 
 What the reader proves before "not listed" (CONTRACT.md, "What is already out"): the page is the
 signed-in account's (its artist name is on it, and it is neither a sign-in page nor an error page),
-and the list is whole: its stated count equals the rows read, or it has no rows and says so in its own
-words. The count is read only from the text the capture finds at the list's own element (`count_text`),
-in a line that is nothing but DistroKid's count wording with the list's noun, never from a number
-anywhere on the page ("You have 0 unread messages" is not a count of releases). No count is no proof, whatever the paging shows (a "Load more" list, an infinite scroll and a
-list still rendering look like a last page). Anything else is "not verified" with its reason, which is
-never read as "not listed".
+and the list is whole. My Music states no count of releases anywhere (the dry scan of 2026-12-09, and
+the owner by eye): it shows five releases and a "Show all releases" button, which reads "Show fewer
+releases" once every release is shown. So the list is whole when, on its last page, that button reads
+"Show fewer releases" and no control loads more (the owner's rule, replacing an earlier stated-count
+rule the live page could never meet). No button is no proof, whatever the paging shows (a "Load more"
+list, an infinite scroll and a list still rendering look like a last page), and an empty list is not
+proven while the page's words for it are unknown. Anything else is "not verified" with its reason,
+which is never read as "not listed".
 
 A state is read only from the page's status (the capture's `status_text`) or from short lines next to
 the release date, never from words anywhere on the page (help text and banners say "rejected" too); a
@@ -38,14 +41,13 @@ SIGNED_IN = re.compile(r"\b(?:sign out|log out)\b", re.I)
 ERROR = re.compile(r"\b(?:403|forbidden|access denied|just a moment|too many requests|page not found|"
                    r"something went wrong|internal server error)\b", re.I)
 SIGN_IN_URL = re.compile(r"/(?:signin|login|sign-in|log-in)\b", re.I)
-# DistroKid's words for the list's count and for an empty list, as far as they are known without its help
-# pages. A line of `count_text` counts only when it is wholly this wording, with the list's noun.
-COUNT_WORDS = re.compile(r"^\W*(?:you have|showing \d+\s*[-–]\s*\d+ of|total:?)\s*(\d+)\s+(?:releases?|albums?|"
-                         r"singles?)\W*$", re.I)
-# Until the dry scan has read this wording on the live My Music page (its `count_text` and the empty list's
-# words), it is a guess, and a guess never proves a list whole: every read is "not verified" while this is
-# False. The commit that sets it names the dry scan's evidence.
-WORDING = {"confirmed": False, "count": COUNT_WORDS.pattern, "empty": None}
+# The list's button, as the dry scan read it on the live My Music page: `button#show-all-btn`, one element
+# whose words change when it is pressed. Only "expanded" proves a list whole. The words for an empty list
+# were not seen (both projects have releases), so a list of no rows is never whole while "empty" is None.
+WORDING = {"confirmed": True, "control": "button#show-all-btn", "collapsed": "Show all releases",
+           "expanded": "Show fewer releases", "empty": None,
+           "evidence": "dry scan of 2026-12-09 (both projects, one account): every release read after the button, "
+                       "as many as the owner counted on My Music, which states no count"}
 # Order matters: a page that says it was taken down also shows its old release date.
 STATE_WORDS = (
     ("taken_down", re.compile(r"\b(?:taken down|removed from (?:all )?stores|takedown complete)\b", re.I)),
@@ -56,8 +58,6 @@ STATE_WORDS = (
     ("scheduled", re.compile(r"\b(?:upcoming|scheduled)\b", re.I)),
     ("live", re.compile(r"\b(?:live|in stores|delivered)\b", re.I)),
 )
-# The page's own words for an account with no releases: the only way zero rows is a whole list.
-EMPTY = re.compile(r"\b(?:you haven'?t uploaded|no releases yet|you have no releases|nothing uploaded yet)\b", re.I)
 NEAR_DATE_LINES = 4   # lines either side of the release date a state may be read from
 SHORT_LINE_WORDS = 8  # a longer line is a sentence (help text), not a status
 CREDIT = re.compile(r"\b(?:feat|ft|featuring)\b\.?", re.I)
@@ -65,6 +65,25 @@ VERSION_WORDS = {"remix", "acoustic", "sped", "slowed", "live", "instrumental", 
                  "remastered", "extended", "radio", "demo", "mix", "reverb", "nightcore", "karaoke", "cover"}
 MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
                                       "dec"), start=1)}
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"\s+", "", (text or "").casefold())
+
+
+def artist_shown(text: str, artist: str) -> bool:
+    """The artist is on this text: as its words, or as a line that is the name with spaces and case ignored.
+
+    DistroKid shows the account's artist as the account spells it ("NeonHearts" for "Neon Hearts"); any
+    other name ("Neon Heart", "N. Hearts") is another artist.
+    """
+    want = _compact(artist)
+    return bool(want) and (_has_run(tokens(text), tokens(artist))
+                           or any(_compact(line) == want for line in (text or "").splitlines()))
+
+
+def _words(text: str) -> str:
+    return " ".join((text or "").split()).casefold()
 
 
 def tokens(text: str) -> list[str]:
@@ -123,7 +142,7 @@ def signed_in(page: dict[str, Any], artist: str) -> str | None:
         return f"the page is an error page ({ERROR.search(text).group(0)})"
     if SIGNED_OUT.search(text) and not SIGNED_IN.search(text):
         return "the page asks to sign in (signed out)"
-    if not _has_run(tokens(text), tokens(artist)):
+    if not artist_shown(text, artist):
         return f"the account's artist {artist!r} is not on the page, so it is not proof of the signed-in account"
     return None
 
@@ -143,60 +162,60 @@ def row_of(raw: dict[str, Any]) -> dict[str, Any] | None:
     if not m:
         return None
     text = str(raw.get("text") or "")
-    title = str(raw.get("link_text") or "").strip() or (text.strip().splitlines() or [""])[0]
+    # The title link's text is the title, the format and the artist on lines of their own ("Night Bus /
+    # Single / Test Artist"): the title is its first line.
+    title = _first_line(str(raw.get("link_text") or "")) or _first_line(text)
     return {"albumuuid": m.group(1), "title": title, "text": text}
 
 
-def _stated(count_text: str) -> int | None:
-    for line in count_text.splitlines():
-        if m := COUNT_WORDS.match(line.strip()):
-            return int(m.group(1))
-    return None
+def _first_line(text: str) -> str:
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
 
 def read_list(pages: list[dict[str, Any]], artist: str) -> dict[str, Any]:
-    """My Music, page by page → {verified, reason, rows, stated, count_text, readable}.
+    """My Music, page by page → {verified, reason, rows, stated, toggle_text, readable}.
 
     `readable`: every page is the signed-in account's, so its rows are the account's releases even when
     the list is not proven whole (a lone entry of the song is then still its listing; only "absent" needs
     the whole list).
     """
     if not pages:
-        return {"verified": False, "reason": "no page was read", "rows": [], "stated": None, "count_text": "",
+        return {"verified": False, "reason": "no page was read", "rows": [], "stated": None, "toggle_text": "",
                 "readable": False}
     rows: list[dict[str, Any]] = []
-    stated = None
-    count_text = ""
     for n, p in enumerate(pages, start=1):
         why = signed_in(p, artist)
         if why:
-            return {"verified": False, "reason": f"page {n}: {why}", "rows": [], "stated": None, "count_text": "",
+            return {"verified": False, "reason": f"page {n}: {why}", "rows": [], "stated": None, "toggle_text": "",
                     "readable": False}
-        text = str(p.get("count_text") or "")
-        count_text = count_text or text
-        if stated is None:
-            stated = _stated(text)
         for raw in p.get("rows") or []:
             r = row_of(raw)
             if r and all(x["albumuuid"] != r["albumuuid"] for x in rows):
                 rows.append(r)
 
-    def out(verified: bool, reason: str | None) -> dict[str, Any]:
-        return {"verified": verified, "reason": reason, "rows": rows, "stated": stated, "count_text": count_text,
-                "readable": True}
+    last = pages[-1]
+    toggle = str(last.get("toggle_text") or "").strip()
 
-    empty_said = not rows and any(EMPTY.search(str(p.get("text") or "")) for p in pages)
-    if stated is not None and stated != len(rows):
-        return out(False, f"the list states {stated} releases and {len(rows)} were read: the list is not whole")
-    if stated is None and not empty_said:
-        return out(False, f"no release count was found at the list and {len(rows)} rows were read: without a "
-                   "stated count the list is not proof of being whole")
-    if not rows and not empty_said:
-        return out(False, "the list states 0 releases but the page does not say it is empty in its own words")
+    def out(verified: bool, reason: str | None) -> dict[str, Any]:
+        # `stated` is the whole list's size, once it is proven whole; the page itself states none.
+        return {"verified": verified, "reason": reason, "rows": rows, "stated": len(rows) if verified else None,
+                "toggle_text": toggle, "readable": True}
+
+    if not rows:
+        empty = WORDING.get("empty")
+        if not (empty and any(_words(empty) in _words(str(p.get("text") or "")) for p in pages)):
+            return out(False, "no release was read, and DistroKid's words for an empty list are not known: an "
+                       "empty read is not proof that there is nothing")
+    elif last.get("has_next"):
+        return out(False, f"{len(rows)} rows were read and the last page still has a control that loads more")
+    elif _words(toggle) != _words(WORDING["expanded"]):
+        shown = f"it reads {toggle!r}" if toggle else "there is none"
+        return out(False, f"{len(rows)} rows were read, and the list is proven whole only when its button reads "
+                   f"{WORDING['expanded']!r} ({shown}): press {WORDING['collapsed']!r}, then capture")
     if not WORDING.get("confirmed"):
-        return out(False, "DistroKid's count and empty-list wording is not confirmed on the live page yet: the "
-                   "dry scan confirms it (lib/release_media/distrokid.py, WORDING) before a read proves a list whole")
-    return {**out(True, None), "stated": len(rows) if stated is None else stated}
+        return out(False, "DistroKid's list wording is not confirmed on the live page: a dry scan confirms it "
+                   "(lib/release_media/distrokid.py, WORDING) before a read proves a list whole")
+    return out(True, None)
 
 
 def _version_suffix(title_tokens: list[str], raw_title: str) -> bool:
@@ -221,7 +240,7 @@ def match(title: str, artist: str, rows: list[dict[str, Any]]) -> dict[str, Any]
             why.append(f"title: the song's words are in this entry's text but its title reads {r['title']!r}")
             reasons += why
             continue
-        if not _has_run(tokens(r["text"]), tokens(artist)):
+        if not artist_shown(r["text"], artist):
             why.append(f"artist: {r['title']!r} is not shown as {artist!r} (another artist or an alias)")
         if CREDIT.search(r["title"]) or CREDIT.search(r["text"]):
             why.append(f"credit: {r['title']!r} credits another artist")

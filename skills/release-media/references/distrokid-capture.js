@@ -3,16 +3,19 @@
 // page, in order, and on the release's page, once the page has finished loading; save each result as a
 // JSON file and pass them with --list-file / --release-file.
 //
-// Result: {url, status, text, rows: [{href, link_text, text}], has_next, count_text, status_text}
+// Result: {url, status, text, rows: [{href, link_text, text}], has_next, toggle_text, status_text}
 //   status       the page's HTTP status as the navigation timing reports it (0 when the browser does not
 //                say); the parser takes 4xx and 5xx as "not read", never as "not listed"
 //   rows         one per release: for each albumuuid, its link with text when it has one (the artwork's
 //                link has none), and the text of the largest element around it that holds no other
-//                release's link, so a row's text is that release's and only its
-//   has_next     a next-page or "Load more" control exists; the parser never takes a list as whole
-//                without its stated count, whatever this says
-//   count_text   the text at the list's own element: inside the nearest element holding every row, and
-//                beside it, but outside every row; the parser reads the list's count only here
+//                release's link, so a row's text is that release's and only its. On My Music the link's
+//                text is the title, the format and the artist on three lines; the parser takes the title
+//                from the first
+//   has_next     a next-page or "Load more" control exists: the list is not whole while one does
+//   toggle_text  the words of the list's own button (`button#show-all-btn`, or a button that reads
+//                "Show all releases" / "Show fewer releases"). My Music states no count of releases;
+//                the parser takes the list as whole only when this reads "Show fewer releases", that is
+//                once "Show all releases" was pressed (lib/release_media/distrokid.py, WORDING)
 //   status_text  the text of the page's status elements (class or id naming a status), where a release
 //                page shows its state; the parser reads a state only there or next to the release date
 () => {
@@ -34,37 +37,12 @@
       if (others) break;
       block = up;
     }
-    rows.push({ href: link.href, link_text: (link.innerText || "").trim(), text: (block.innerText || "").trim(), block });
+    rows.push({ href: link.href, link_text: (link.innerText || "").trim(), text: (block.innerText || "").trim() });
   }
-  // The list's own element: the nearest one holding every row. Its count sits in it or next to it,
-  // outside the rows (a number anywhere else on the page is not the list's). With one release its block
-  // climbs to the page, so the row is then its link's nearest element that holds more than the link,
-  // and the list is that row's parent.
-  let rowBlocks = rows.map((r) => r.block);
-  if (rows.length === 1) {
-    let tight = [...byId.values()][0];
-    while (tight.parentElement && tight.parentElement !== document.body
-           && tight.parentElement.querySelectorAll("*").length <= tight.querySelectorAll("*").length + 1) {
-      tight = tight.parentElement;
-    }
-    rowBlocks = [tight.parentElement && tight.parentElement !== document.body ? tight.parentElement : tight];
-  }
-  let list = rowBlocks[0] || null;
-  while (list && !rowBlocks.every((b) => list.contains(b))) list = list.parentElement;
-  if (list && rows.length === 1 && list.parentElement) list = list.parentElement;
-  const scope = list && list.parentElement ? list.parentElement : list;
-  // Each element's whole text, so a count split by inline markup ("You have <b>59</b> releases") is one
-  // line; an element holding a release's link, or inside a row, is not the count's.
-  const countLines = [];
-  if (scope) {
-    const inRow = (el) => rowBlocks.some((b) => b.contains(el));
-    const holdsRow = (el) => [...el.querySelectorAll("a[href]")].some((a) => album.test(a.href));
-    for (const el of scope.querySelectorAll("*")) {
-      if (inRow(el) || holdsRow(el)) continue;
-      const t = (el.innerText || "").trim();
-      if (t && t.length < 120 && !t.includes("\n") && !countLines.includes(t)) countLines.push(t);
-    }
-  }
+  // The list's button: one element whose words change when it is pressed, so its words say whether every
+  // release is shown. Found by its id, or by those words when the id changes.
+  const toggle = [...document.querySelectorAll("button, a")].find((el) => el.id === "show-all-btn"
+    || /^\s*show\s+(?:all|fewer)\s+releases\s*$/i.test(el.innerText || ""));
   const nav = performance.getEntriesByType("navigation")[0];
   const next = [...document.querySelectorAll("a, button")].some((el) => {
     const label = `${el.innerText || ""} ${el.getAttribute("aria-label") || ""} ${el.getAttribute("rel") || ""}`;
@@ -79,9 +57,9 @@
     url: location.href,
     status: (nav && nav.responseStatus) || 0,
     text: document.body ? document.body.innerText : "",
-    rows: rows.map(({ href, link_text, text }) => ({ href, link_text, text })),
+    rows,
     has_next: next,
-    count_text: countLines.join("\n"),
+    toggle_text: toggle ? (toggle.innerText || "").trim() : "",
     status_text: statusText,
   };
 }

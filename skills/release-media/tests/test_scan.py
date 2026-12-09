@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_distrokid import A1, A2, A3, ARTIST, page, release, row  # noqa: E402
+from test_distrokid import A1, A2, A3, ARTIST, COLLAPSED, page, release, row  # noqa: E402
 from test_release_media import FIX, MIX, RUN_ID, SPEC, Run, RunCase  # noqa: E402
 
 PROFILE_TEMPLATE = "55555555-5555-4555-8555-555555555555"
@@ -731,9 +731,9 @@ class DistroKid(ScanCase):
         self.assertEqual([x[0] for x in r.load_lines("sessions.jsonl")], ["ensure-session", "request-browser-login"])
         self.assertIn("asked to sign in again", out["error"])
 
-    def test_a_truncated_list_is_not_verified(self):
+    def test_a_collapsed_list_is_not_verified(self):
         r = self.begun()
-        p = page([row(A2, "Paper Moon")], f"My Music\n{ARTIST}\nYou have 40 releases\nSign out")
+        p = page([row(A2, "Paper Moon")], toggle_text=COLLAPSED)  # five of forty shown
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files([p]))
         self.assertEqual((code, out["code"]), (2, "DISTROKID_NOT_VERIFIED"))
 
@@ -812,7 +812,7 @@ class DistroKid(ScanCase):
         # Only a page that is not the signed-in account's asks for the session: a short list is no
         # sign-in problem, and asking the owner to sign in again would not fix it.
         r = self.begun()
-        p = page([row(A2, "Paper Moon")], f"My Music\n{ARTIST}\nYou have 40 releases\nSign out")
+        p = page([row(A2, "Paper Moon")], toggle_text=COLLAPSED)  # five of forty shown
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files([p]))
         self.assertEqual((code, out["code"]), (2, "DISTROKID_NOT_VERIFIED"))
         self.assertEqual(r.load_lines("sessions.jsonl"), [])

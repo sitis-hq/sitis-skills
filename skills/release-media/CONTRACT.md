@@ -216,11 +216,15 @@ is `not verified`, or a question to the owner.
   segment after a separator): "Love Story" is asked for "Love". An upload whose status was not
   read leaves the part unverified. Public uploads within 60 days of the release that did not match are
   kept (`nearby_unmatched`) for the owner's check before covers are offered on a release not out.
-- **The distributor.** From every page of My Music and the release's own page. A list is whole only when
-  the count stated at the list itself (the capture's `count_text`: a line that is only DistroKid's count
-  wording with the list's noun, never a number elsewhere on the page) equals the rows read, or when it
-  has no rows and shows the page's own empty-list text. Until the dry scan has confirmed that wording on
-  the live page (`distrokid.WORDING`), no read proves a list whole. A match on the row's text alone, not
+- **The distributor.** From every page of My Music and the release's own page. My Music states no count
+  of releases; it shows five and a "Show all releases" button (`button#show-all-btn`) that reads "Show
+  fewer releases" once every release is shown. A list is whole only when, on its last page, that button
+  reads "Show fewer releases" (the capture's `toggle_text`) and no control loads more: the owner's rule,
+  read on the live page by the dry scan of 2026-12-09 (`distrokid.WORDING`). A list of no rows is not
+  proven whole while the page's words for an empty list are unknown. A row's title is the first line of
+  its link's text (title, format and artist on lines of their own); the artist is the account's when it
+  is shown as the name with spaces and case ignored ("NeonHearts" for "Neon Hearts"), any other name is
+  another artist. A match on the row's text alone, not
   its title, is a question; so is an entry another release records, and any entry when another release
   has the same title. Only "absent" needs a whole list: a lone clean entry of the song, confirmed on its
   release page, is its listing on any list; it makes the release out, but no date is taken from it until

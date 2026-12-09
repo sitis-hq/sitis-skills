@@ -16,10 +16,10 @@ from release_media import proc  # noqa: E402
 
 proc.BINARIES = {**getattr(proc, "BINARIES", {}), "ai-integration": str(HERE / "bin" / "ai-integration"),
                  "s3": str(HERE / "bin" / "s3")}
-# The synthetic pages' wording stands in as confirmed, unless a test reads as before the dry scan.
+# The wording is confirmed (the dry scan of 2026-12-09); a test that reads as before a confirmation says so.
 from release_media import distrokid  # noqa: E402
 import os  # noqa: E402
-if not (Path(os.environ.get("STUB_STATE", ".")) / "wording-unconfirmed.json").exists():
-    distrokid.WORDING = {**distrokid.WORDING, "confirmed": True}
+if (Path(os.environ.get("STUB_STATE", ".")) / "wording-unconfirmed.json").exists():
+    distrokid.WORDING = {**distrokid.WORDING, "confirmed": False}
 sys.argv = sys.argv[1:]
 runpy.run_path(str(cmr), run_name="__main__")

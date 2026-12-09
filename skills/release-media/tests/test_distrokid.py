@@ -4,8 +4,12 @@ Why these tests. A failed read looked like "not found": a signed-out page, an er
 short has no song on it either, and the earlier reading took that as "never submitted". So "not listed"
 needs proof that the account was signed in and the list was whole, and every other page is "not
 verified" with its reason. An entry that differs from the song by artist, credit or version, or two
-entries that could be it, are asked, never taken. The page texts are synthetic: the dry scan confirms
-the live wording before any write is switched on.
+entries that could be it, are asked, never taken.
+
+The page texts are synthetic, in the shape the dry scan of 2026-12-09 read on the live My Music page: a
+release is one link whose text is its title, "Single" and the artist on three lines; the artist is shown
+as the account spells it (the name without its space); the list states no count, and is whole once
+its "Show all releases" button reads "Show fewer releases" with nothing more to load.
 """
 
 from __future__ import annotations
@@ -29,19 +33,22 @@ def row(uuid: str, title: str, artist: str = ARTIST, extra: str = "") -> dict:
             "text": f"{title}\n{artist}\n{extra}".strip()}
 
 
+def live_row(uuid: str, title: str, artist: str = ARTIST) -> dict:
+    """A row as My Music renders it: the link's text is the title, the format and the artist."""
+    return {"href": f"https://distrokid.com/dashboard/album/?albumuuid={uuid}",
+            "link_text": f"{title}\nSingle\n{artist}", "text": f"{title}\nSingle\n{artist}"}
+
+
+EXPANDED = "Show fewer releases"
+COLLAPSED = "Show all releases"
+
+
 def page(rows: list[dict], text: str | None = None, *, status: int = 200, has_next: bool = False,
-         url: str = "https://distrokid.com/mymusic/", count_text: str | None = None) -> dict:
-    """A capture: the count is read only from `count_text`, the text the capture finds at the list itself."""
-    body = text if text is not None else f"My Music\n{ARTIST}\nYou have {len(rows)} releases\nSign out"
-    if count_text is None:
-        count_text = "\n".join(line for line in body.splitlines() if distrokid.COUNT_WORDS.search(line))
+         url: str = "https://distrokid.com/mymusic/", toggle_text: str | None = EXPANDED) -> dict:
+    """A capture: the list's own button (`toggle_text`) says whether every release is shown."""
+    body = text if text is not None else f"My Music\n{ARTIST}\nSign out"
     return {"url": url, "status": status, "text": body, "rows": rows, "has_next": has_next,
-            "count_text": count_text}
-
-
-def setUpModule():  # noqa: N802
-    # The wording is the synthetic pages' own; on the live site it counts only once the dry scan has read it.
-    distrokid.WORDING = {**distrokid.WORDING, "confirmed": True}
+            "toggle_text": toggle_text}
 
 
 class ListPage(unittest.TestCase):
@@ -71,57 +78,56 @@ class ListPage(unittest.TestCase):
         self.assertEqual(got["verified"], False)
         self.assertIn("artist", got["reason"])
 
-    def test_a_list_shorter_than_its_stated_count_is_not_whole(self):
-        p = page([row(A1, "Night Bus")], f"My Music\n{ARTIST}\nYou have 40 releases\nSign out")
-        got = distrokid.read_list([p], ARTIST)
-        self.assertEqual(got["verified"], False)
-        self.assertIn("40", got["reason"])
+    def test_a_list_is_whole_once_its_button_reads_show_fewer_releases(self):
+        got = distrokid.read_list([page([row(A1, "Night Bus")], toggle_text=EXPANDED)], ARTIST)
+        self.assertEqual((got["verified"], got["stated"]), (True, 1))
 
-    def test_without_a_stated_count_no_list_is_whole(self):
+    def test_a_collapsed_list_is_not_whole(self):
+        # My Music shows five releases until "Show all releases" is pressed; every release is in the page
+        # even then, but only the button's own words say they are all shown.
+        got = distrokid.read_list([page([row(A1, "Night Bus")], toggle_text=COLLAPSED)], ARTIST)
+        self.assertEqual(got["verified"], False)
+        self.assertIn(COLLAPSED, got["reason"])
+
+    def test_without_the_lists_button_no_list_is_whole(self):
         # "No next control" is no proof: a list that loads with "Load more", by scrolling, or that was
         # still rendering when it was captured looks the same (the owner's rule: never "absent" on doubt).
-        text = f"My Music\n{ARTIST}\nSign out"
-        for pages in ([page([row(A1, "Night Bus")], text, has_next=True)],
-                      [page([row(A1, "Night Bus")], text, has_next=True),
-                       page([row(A2, "Paper Moon")], text, has_next=False)],
-                      [page([row(A1, "Night Bus")], text + "\nLoad more", has_next=False)]):
+        for pages in ([page([row(A1, "Night Bus")], toggle_text=None)],
+                      [page([row(A1, "Night Bus")], toggle_text="")],
+                      [page([row(A1, "Night Bus")], toggle_text="Show fewer")]):
             got = distrokid.read_list(pages, ARTIST)
             self.assertEqual(got["verified"], False, pages)
-            self.assertIn("count", got["reason"])
+            self.assertIn(EXPANDED, got["reason"])
         self.assertEqual(distrokid.match("Paper Moon", ARTIST, [])["result"], "absent")  # the matcher alone
 
-    def test_paging_ends_with_the_stated_count_read(self):
-        text = f"My Music\n{ARTIST}\nYou have 2 releases\nSign out"
-        got = distrokid.read_list([page([row(A1, "Night Bus")], text, has_next=True),
-                                   page([row(A2, "Paper Moon")], text, has_next=False)], ARTIST)
+    def test_a_control_that_loads_more_keeps_the_list_open(self):
+        for pages in ([page([row(A1, "Night Bus")], has_next=True)],
+                      [page([row(A1, "Night Bus")]), page([row(A2, "Paper Moon")], toggle_text=None)]):
+            got = distrokid.read_list(pages, ARTIST)
+            self.assertEqual(got["verified"], False, pages)
+
+    def test_the_last_page_carries_the_proof(self):
+        got = distrokid.read_list([page([row(A1, "Night Bus")], has_next=True, toggle_text=None),
+                                   page([row(A2, "Paper Moon")])], ARTIST)
         self.assertEqual((got["verified"], len(got["rows"])), (True, 2))
 
-    def test_no_rows_is_whole_only_on_the_pages_own_empty_list_text(self):
-        empty = distrokid.read_list([page([], f"My Music\n{ARTIST}\nSign out")], ARTIST)
-        self.assertEqual(empty["verified"], False)
-        said = distrokid.read_list([page([], f"My Music\n{ARTIST}\nYou haven't uploaded any music yet\nSign out")],
-                                   ARTIST)
-        self.assertEqual((said["verified"], said["rows"]), (True, []))
+    def test_the_buttons_words_are_read_whatever_their_case_and_spacing(self):
+        got = distrokid.read_list([page([row(A1, "Night Bus")], toggle_text="  show  FEWER releases ")], ARTIST)
+        self.assertEqual(got["verified"], True)
 
-    def test_a_number_that_is_not_the_lists_count_proves_nothing(self):
-        # A number elsewhere on the page ("You have 0 unread messages", "Total: 2") is not the list's count.
-        for text, count_text in ((f"My Music\n{ARTIST}\nYou have 0 unread messages\nSign out", None),
-                                 (f"My Music\n{ARTIST}\nTotal: 0\nSign out", None),
-                                 (f"My Music\n{ARTIST}\nTotal: 0\nSign out", "Total: 0"),
-                                 (f"My Music\n{ARTIST}\nYou have 0 releases\nSign out", "")):
-            got = distrokid.read_list([page([], text, count_text=count_text)], ARTIST)
-            self.assertEqual(got["verified"], False, (text, count_text))
+    def test_no_rows_is_never_whole_while_the_empty_list_words_are_unconfirmed(self):
+        # The live page with no release has not been read, so its words are not known (WORDING["empty"]).
+        for text in (f"My Music\n{ARTIST}\nSign out",
+                     f"My Music\n{ARTIST}\nYou haven't uploaded any music yet\nSign out"):
+            got = distrokid.read_list([page([], text)], ARTIST)
+            self.assertEqual(got["verified"], False, text)
 
-    def test_a_count_needs_the_lists_noun(self):
-        got = distrokid.read_list([page([row(A1, "Night Bus"), row(A2, "Paper Moon")],
-                                        f"My Music\n{ARTIST}\nTotal: 2\nSign out", count_text="Total: 2")], ARTIST)
-        self.assertEqual(got["verified"], False)
+    def test_the_wording_is_confirmed_by_the_dry_scan(self):
+        self.assertEqual(distrokid.WORDING["confirmed"], True)
+        self.assertEqual(distrokid.WORDING["expanded"], EXPANDED)
+        self.assertIn("2026-12-09", distrokid.WORDING["evidence"])
 
-    def test_a_stated_zero_needs_the_pages_empty_list_words_too(self):
-        got = distrokid.read_list([page([], f"My Music\n{ARTIST}\nYou have 0 releases\nSign out")], ARTIST)
-        self.assertEqual(got["verified"], False)
-
-    def test_until_the_dry_scan_confirms_the_wording_no_list_is_whole(self):
+    def test_until_the_wording_is_confirmed_no_list_is_whole(self):
         saved = distrokid.WORDING
         distrokid.WORDING = {**saved, "confirmed": False}
         try:
@@ -130,14 +136,15 @@ class ListPage(unittest.TestCase):
             distrokid.WORDING = saved
         self.assertEqual(got["verified"], False)
         self.assertIn("dry scan", got["reason"])
-        self.assertEqual(got["count_text"], "You have 1 releases")  # shown, so the dry scan can confirm it
+        self.assertEqual(got["toggle_text"], EXPANDED)  # shown, so a dry scan can check it
 
-    def test_the_capture_snippet_reads_the_count_at_the_list_itself(self):
+    def test_the_capture_snippet_reads_the_lists_button(self):
         js = (Path(__file__).resolve().parents[1] / "references" / "distrokid-capture.js").read_text()
-        self.assertIn("count_text", js)
+        self.assertIn("toggle_text", js)
+        self.assertIn("show-all-btn", js)
+        self.assertNotIn("count_text", js)
 
-    # The capture itself, run in node over a stand-in page (review 3, M3): a count split by inline markup is
-    # one line, and a list of one release still has its count.
+    # The capture itself, run in node over a stand-in page in My Music's own shape.
     def capture(self, body: list) -> dict:
         import json
         import shutil
@@ -156,24 +163,29 @@ class ListPage(unittest.TestCase):
         return json.loads(out.stdout)
 
     @staticmethod
-    def entry(uuid: str, title: str) -> dict:
+    def entry(uuid: str, title: str, artist: str = ARTIST) -> dict:
+        href = f"https://distrokid.com/dashboard/album/?albumuuid={uuid}"
         return {"tag": "div", "class": "release", "children": [
-            {"tag": "a", "href": f"https://distrokid.com/dashboard/album/?albumuuid={uuid}", "children": [title]},
-            {"tag": "div", "children": [ARTIST]}]}
+            {"tag": "a", "href": href, "children": [{"tag": "img"}]},
+            {"tag": "a", "href": href, "children": [{"tag": "div", "children": [title]},
+                                                    {"tag": "div", "children": ["Single"]},
+                                                    {"tag": "div", "children": [artist]}]}]}
 
-    def test_the_capture_reads_a_count_split_by_inline_markup_as_one_line(self):
+    def test_the_capture_reads_the_lists_button_and_each_rows_title(self):
         got = self.capture([{"tag": "div", "children": [
-            {"tag": "div", "children": ["You have ", {"tag": "b", "children": ["2"]}, " releases"]},
-            {"tag": "div", "children": [self.entry(A1, "Night Bus"), self.entry(A2, "Paper Moon")]}]}])
-        self.assertIn("You have 2 releases", got["count_text"].splitlines())
-        self.assertEqual(distrokid._stated(got["count_text"]), 2)
+            {"tag": "div", "children": [self.entry(A1, "Night Bus"), self.entry(A2, "Paper Moon")]},
+            {"tag": "button", "id": "show-all-btn", "children": [EXPANDED]}]}])
+        self.assertEqual((got["toggle_text"], got["has_next"]), (EXPANDED, False))
+        listing = distrokid.read_list([got | {"text": f"My Music\n{ARTIST}\n{EXPANDED}\nSign out"}], ARTIST)
+        self.assertEqual((listing["verified"], [r["title"] for r in listing["rows"]]),
+                         (True, ["Night Bus", "Paper Moon"]))
 
-    def test_the_capture_reads_the_count_of_a_list_of_one_release(self):
+    def test_the_capture_reads_a_collapsed_list_as_collapsed(self):
         got = self.capture([{"tag": "div", "children": [
-            {"tag": "div", "children": ["You have ", {"tag": "b", "children": ["1"]}, " release"]},
-            {"tag": "div", "children": [self.entry(A1, "Night Bus")]}]}])
-        self.assertEqual(distrokid._stated(got["count_text"]), 1)
-        self.assertNotIn("Night Bus", got["count_text"])  # the row's own text is not the count's
+            {"tag": "div", "children": [self.entry(A1, "Night Bus")]},
+            {"tag": "button", "id": "show-all-btn", "children": [COLLAPSED]}]}])
+        self.assertEqual(got["toggle_text"], COLLAPSED)
+
 
     def test_an_album_id_of_another_length_is_read(self):
         short = "0f3a9c21d4e8"
@@ -186,6 +198,34 @@ class ListPage(unittest.TestCase):
         self.assertIn(distrokid.ALBUM.pattern, "albumuuid=([A-Za-z0-9-]{8,64})")
         self.assertRegex(js, r"load more")  # a "Load more" control is a next page
 
+
+class LiveShape(unittest.TestCase):
+    """What the dry scan found on the live page: these failed every match before."""
+
+    def test_a_rows_title_is_its_links_first_line(self):
+        got = distrokid.read_list([page([live_row(A1, "Night Bus"), live_row(A2, "Paper Moon")])], ARTIST)
+        self.assertEqual([r["title"] for r in got["rows"]], ["Night Bus", "Paper Moon"])
+        found = distrokid.match("Night Bus", ARTIST, got["rows"])
+        self.assertEqual((found["result"], found["entry"]["albumuuid"]), ("listed", A1))
+
+    def test_the_artist_is_compared_ignoring_spaces_and_case(self):
+        shown = "TESTARTIST"
+        got = distrokid.read_list([page([live_row(A1, "Night Bus", shown)], f"My Music\n{shown}\nSign out")],
+                                  ARTIST)
+        self.assertEqual(got["verified"], True, got["reason"])
+        self.assertEqual(distrokid.match("Night Bus", ARTIST, got["rows"])["result"], "listed")
+        rel = distrokid.read_release({**release("Release date: February 27, 2026\nLive in 26 stores"),
+                                      "text": f"Night Bus\n{shown}\nRelease date: February 27, 2026\nSign out"},
+                                     ARTIST, TODAY)
+        self.assertEqual(rel["verified"], True, rel.get("reason"))
+
+    def test_another_name_is_still_another_artist(self):
+        for shown in ("Test Artists", "Test-Artist2", "T. Artist"):
+            got = distrokid.read_list([page([live_row(A1, "Night Bus", shown)], f"My Music\n{shown}\nSign out")],
+                                      ARTIST)
+            self.assertEqual(got["verified"], False, shown)
+            mixed = distrokid.read_list([page([live_row(A1, "Night Bus", shown)])], ARTIST)
+            self.assertEqual(distrokid.match("Night Bus", ARTIST, mixed["rows"])["result"], "ask", shown)
 
 class Match(unittest.TestCase):
     def rows(self, *rows: dict) -> list[dict]:
