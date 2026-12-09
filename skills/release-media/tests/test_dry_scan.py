@@ -41,7 +41,7 @@ class DryScan(unittest.TestCase):
             (rec / f"{name}.json").write_text("[]")
         (rec / "claim-upload.json").write_text(json.dumps([{"key": f"claim:upload:youtube:{S1}:full-16x9",
                                                             "data": {"status": "committed"}}]))
-        (self.dir / "channels.json").write_text(json.dumps({"channels": [{"channel_id": CHANNEL}]}))
+        (self.dir / "channels.json").write_text(json.dumps({"channels": [{"channel_id": CHANNEL, "videos": 0}]}))
         (self.dir / "uploads.json").write_text(json.dumps({"channel_id": CHANNEL, "items": [], "videos": [],
                                                            "truncated": False}))
         self.releases([{"spec": S1, "instance_name": "Night Bus", "task_one_title": "Night Bus", "audio_seconds": 200,

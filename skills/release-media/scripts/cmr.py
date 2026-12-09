@@ -1832,8 +1832,12 @@ def run_matcher(records_py: str, argv: list[str]) -> dict[str, Any]:
     return doc
 
 
-def check_uploads(uploads: dict[str, Any], mine: str | None, channel: str) -> None:
-    """The channel's list is the profile's channel and whole, or nothing is read from it (pure: the dry scan too)."""
+def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel: str) -> None:
+    """The channel's list is the profile's channel and whole, or nothing is read from it (pure: the dry scan too).
+
+    `channel_row` is the token's own channel, the first row of `data_api.py channels --mine`.
+    """
+    mine = channel_row.get("channel_id")
     if mine != channel or uploads.get("channel_id") != channel:
         raise Refusal("CHANNEL_MISMATCH", f"the token reads channel {mine or uploads.get('channel_id')}, not the "
                       f"profile's {channel}: nothing is recorded")
@@ -1848,6 +1852,24 @@ def check_uploads(uploads: dict[str, Any], mine: str | None, channel: str) -> No
     if {v.get("video_id") for v in videos} != {i.get("video_id") for i in items}:
         raise Refusal("UPLOADS_TRUNCATED", f"the uploads list has {len(items)} items and {len(videos)} rows with "
                       "their status: every upload needs its row (`--with-stats`)")
+    # Neither check above sees a list that holds one video twice and lacks another: its set of ids still
+    # matches its rows, and its truncated may say false. YouTube's uploads playlist can reorder between
+    # two page requests, and the dry scan of 2026-12-09 read such a list on both channels; data_api
+    # re-reads a pass that repeats, so a repeat that reaches here is one the re-reads could not shake.
+    ids = [i.get("video_id") for i in items]
+    repeated = sorted({v for v in ids if ids.count(v) > 1})
+    if repeated:
+        raise Refusal("UPLOADS_TRUNCATED", f"the uploads list holds {', '.join(repeated)} more than once, so it "
+                      "skipped as many uploads: list it again later")
+    # The channel's videoCount counts its public uploads, and the owner's list holds every upload, so a
+    # whole list never has fewer; one that has fewer lost some. Without the count nothing bounds the list.
+    stated = channel_row.get("videos")
+    if not isinstance(stated, int) or isinstance(stated, bool):
+        raise Refusal("UPLOADS_TRUNCATED", "the channel's own count of its videos is missing from the channels "
+                      "file: list it with `data_api.py channels --mine`")
+    if len(ids) < stated:
+        raise Refusal("UPLOADS_TRUNCATED", f"the uploads list has {len(ids)} videos and the channel states "
+                      f"{stated}: some were skipped, so list it again later")
 
 
 def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
@@ -1865,7 +1887,7 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     if not a.dry_run:
         scan_claim_holds(ctx, scan_record(ctx)[0])
     channel = channel_profile(ctx, a.profile_template_id)["channel_id"]
-    mine = (read_json_file(a.channels_file, "--channels-file").get("channels") or [{}])[0].get("channel_id")
+    mine = (read_json_file(a.channels_file, "--channels-file").get("channels") or [{}])[0]
     uploads = read_json_file(a.uploads_file, "--uploads-file")
     check_uploads(uploads, mine, channel)
     items = uploads.get("items") or []

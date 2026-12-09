@@ -168,11 +168,11 @@ def main() -> int:
     today = a.today or now[:10]
     report: dict = {"read_at": now, "records": {"own": len(own), "mix_recipe": len(mix), "mix_stated": int(a.mix_stated)}}
 
-    mine = (channels.get("channels") or [{}])[0].get("channel_id")
+    mine = (channels.get("channels") or [{}])[0]
     try:
         cmr.check_uploads(uploads, mine, a.profile_channel)
-        report["channel"] = {"ok": True, "channel_id": mine, "items": len(uploads.get("items") or []),
-                             "videos": len(uploads.get("videos") or []), "truncated": uploads.get("truncated")}
+        report["channel"] = {"ok": True, "channel_id": mine.get("channel_id"), "stated": mine.get("videos"),
+                             "items": len(uploads.get("items") or []), "videos": len(uploads.get("videos") or []), "truncated": uploads.get("truncated")}
         yt_ok = True
     except Refusal as err:
         report["channel"] = {"ok": False, "code": err.code, "error": str(err)}

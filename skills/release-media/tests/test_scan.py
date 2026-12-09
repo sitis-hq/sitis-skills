@@ -56,7 +56,8 @@ class ScanRun(Run):
 
     def youtube_files(self, candidates: list[dict], *, channel: str = CHANNEL, uploads: int = 3,
                       truncated: bool | None = False, videos: list[dict] | None = None,
-                      extra_videos: list[dict] | None = None, excluded: list[dict] | None = None) -> list[str]:
+                      extra_videos: list[dict] | None = None, excluded: list[dict] | None = None,
+                      repeat: int = 0, stated: int | str | None = "items") -> list[str]:
         """The channel's two files, and what the matcher finds in them (its stand-in answers `match.json`)."""
         items = [{"video_id": c["video_id"], "published_at": EARLIER} for c in candidates] + \
             [{"video_id": f"x{n:010d}", "published_at": EARLIER} for n in range(uploads)] + \
@@ -66,10 +67,15 @@ class ScanRun(Run):
                        "published_at": i["published_at"], "duration_s": 100} for i in items]
             by_id = {v["video_id"]: v for v in extra_videos or []}
             videos = [by_id.get(v["video_id"], v) for v in videos]
+        distinct = len(items)
+        items = items + items[:repeat]  # a pass that listed a video twice
         doc = {"ok": True, "channel_id": channel, "items": items, "videos": videos, "max": 5000}
         if truncated is not None:
             doc["truncated"] = truncated
-        (self.dir / "channels.json").write_text(json.dumps({"ok": True, "channels": [{"channel_id": channel}]}))
+        row = {"channel_id": channel}
+        if stated is not None:
+            row["videos"] = distinct if stated == "items" else stated
+        (self.dir / "channels.json").write_text(json.dumps({"ok": True, "channels": [row]}))
         (self.dir / "uploads.json").write_text(json.dumps(doc))
         self.save("match.json", {"candidates": candidates, "excluded": excluded or []})
         return ["--profile-template-id", PROFILE_TEMPLATE, "--channels-file", "channels.json",
@@ -349,6 +355,28 @@ class YouTube(ScanCase):
             code, out = r.cmr("scan", "youtube", *files)
             self.assertEqual((code, out["code"], out["scan"]), (2, "UPLOADS_TRUNCATED", "failed"), out)
         self.assertNotIn("youtube", r.records()[SCAN_KEY])
+
+    def test_a_list_that_repeats_a_video_is_refused_though_it_says_it_is_whole(self):
+        # YouTube's uploads playlist can reorder between two page requests: a list holding a video twice
+        # skipped another, whatever its truncated says, and a set comparison cannot see it.
+        r = self.begun()
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], repeat=1))
+        self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
+        self.assertIn("aaaaaaaaaa1", out["error"])
+        self.assertNotIn("youtube", r.records()[SCAN_KEY])
+
+    def test_a_list_with_fewer_videos_than_the_channel_states_is_refused(self):
+        # The channel's videoCount counts its public videos, so a whole list holds at least that many;
+        # one with fewer lost a video, as the dry scan's lists did, each one short of its channel.
+        r = self.begun()
+        files = r.youtube_files([cand("aaaaaaaaaa1")], uploads=3, stated=5)
+        code, out = r.cmr("scan", "youtube", *files)
+        self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
+        self.assertIn("5", out["error"])
+        for stated in (None, "many"):
+            r.cmr("scan", "begin")
+            code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], stated=stated))
+            self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)  # no count, no proof
 
     def test_uploads_without_a_row_for_every_item_are_refused(self):
         r = self.begun()
