@@ -1,5 +1,5 @@
-// What the distributor's page shows, captured for `cmr.py scan distrokid` (navigation only: nothing is
-// clicked, typed or submitted but a next page). Run it with the browser tool's evaluate on each My Music
+// What the distributor's page shows, captured for `cmr.py scan distrokid` (navigation, the one press of
+// My Music's "Show all releases", and paging: nothing else is clicked, typed or submitted). Run it with the browser tool's evaluate on each My Music
 // page, in order, and on the release's page, once the page has finished loading; save each result as a
 // JSON file and pass them with --list-file / --release-file.
 //

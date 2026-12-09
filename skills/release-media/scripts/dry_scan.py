@@ -179,7 +179,7 @@ def main() -> int:
         yt_ok = False
 
     pages = [json.loads(Path(f).read_text(encoding="utf-8")) for f in a.list_page]
-    listing = distrokid.read_list(pages, a.artist)
+    listing = distrokid.read_list(pages, a.artist, known=cmr.known_albums(own))
     # The owner compares `rows_read` with the releases My Music shows him, and `toggle_text` with the list's
     # button: My Music states no count, so the button's words are what proves the list whole.
     report["listing"] = {"verified": listing["verified"], "reason": listing.get("reason"),

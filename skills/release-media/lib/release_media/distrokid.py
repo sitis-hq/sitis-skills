@@ -1,6 +1,7 @@
 """The distributor's two pages, read from captured text: My Music, and one release's page.
 
-Only these two pages are read, by navigation; nothing on them is pressed or changed. A page arrives as
+Only these two pages are read, by navigation; nothing on them is pressed but My Music's "Show all
+releases" button, once, and its paging, and nothing is changed. A page arrives as
 the capture of `references/distrokid-capture.js` (`{url, status, text, rows, has_next, toggle_text}`):
 the page's visible text, for every link that carries an `albumuuid` the text of the largest block
 around it that holds no other release, so a row is found whatever the layout, and the words of the
@@ -178,8 +179,10 @@ def _first_line(text: str) -> str:
     return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
 
-def read_list(pages: list[dict[str, Any]], artist: str) -> dict[str, Any]:
+def read_list(pages: list[dict[str, Any]], artist: str, *, known: list[str]) -> dict[str, Any]:
     """My Music, page by page → {verified, reason, rows, stated, toggle_text, readable}.
+
+    `known`: the album ids the recipe's records place on DistroKid; a list without one is not whole.
 
     `readable`: every page is the signed-in account's, so its rows are the account's releases even when
     the list is not proven whole (a lone entry of the song is then still its listing; only "absent" needs
@@ -218,6 +221,14 @@ def read_list(pages: list[dict[str, Any]], artist: str) -> dict[str, Any]:
         shown = f"it reads {toggle!r}" if toggle else "there is none"
         return out(False, f"{len(rows)} rows were read, and the list is proven whole only when its button reads "
                    f"{WORDING['expanded']!r} ({shown}): press {WORDING['collapsed']!r}, then capture")
+    # An expanded list can still lack rows: a scroll that loads more with no control, or rows that arrive
+    # after the button's words change. The records know releases that are on DistroKid; a list without
+    # one of them is not the whole list (review 5, R5D-4).
+    have = {r["albumuuid"].lower() for r in rows}
+    lacking = sorted({a for a in known if a and a.lower() not in have})
+    if lacking:
+        return out(False, f"{len(rows)} rows were read, and the records place {len(lacking)} more releases on "
+                   f"DistroKid ({', '.join(lacking)}): the list read is not the whole list")
     if not WORDING.get("confirmed"):
         return out(False, "DistroKid's list wording is not confirmed on the live page: a dry scan confirms it "
                    "(lib/release_media/distrokid.py, WORDING) before a read proves a list whole")

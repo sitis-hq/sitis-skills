@@ -2097,8 +2097,17 @@ def held_note(r: dict[str, Any]) -> str:
     return f", recorded for the release of {h.get('date')}" if h else ""
 
 
+def known_albums(recs: list[dict[str, Any]]) -> list[str]:
+    """The DistroKid album ids the recipe's records hold: a release's, and an older
+    `publish:distrokid:<song>` record's (pure: the dry scan too)."""
+    return [str(e["data"]["albumuuid"]) for e in recs
+            if str(e.get("key") or "").startswith(("release:", "publish:distrokid:"))
+            and isinstance(e.get("data"), dict) and e["data"].get("albumuuid")]
+
+
 def scan_distrokid(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
-    """The distributor's part: My Music, and the matching release's page (navigation only)."""
+    """The distributor's part: My Music, and the matching release's page (navigation, the one press of
+    "Show all releases", and paging)."""
     if not a.list_file:
         raise Refusal("USAGE", "scan distrokid needs --list-file (every My Music page read, in order)")
     if not a.dry_run:
@@ -2108,12 +2117,14 @@ def scan_distrokid(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     title = release_title(ctx, release)
     title_tokens = distrokid.tokens(title)
     pages = [read_json_file(f, "--list-file") for f in a.list_file]
-    listing = distrokid.read_list(pages, artist)
+    release_recs = memory.query_all(ctx, "release:")
+    known = known_albums(release_recs + memory.query_all(ctx, "publish:distrokid:"))
+    listing = distrokid.read_list(pages, artist, known=known)
     signed_out = any(distrokid.signed_out(p) for p in pages)
     if not listing["readable"]:
         raise not_verified(ctx, a, listing["reason"], title_tokens, session=signed_out)
     found = distrokid.match(title, artist, listing["rows"])
-    found = held_elsewhere(found, [e["data"] for e in memory.query_all(ctx, "release:") if isinstance(e.get("data"), dict)],
+    found = held_elsewhere(found, [e["data"] for e in release_recs if isinstance(e.get("data"), dict)],
                            ctx.spec_id, title)
     # Only "absent" needs the whole list: a lone clean entry of the song is its listing whatever the rest of
     # the list holds, and its own release page confirms it below. Anything else on a list not proven
@@ -2299,12 +2310,13 @@ def cmd_ensure_release(a: argparse.Namespace) -> dict[str, Any]:
 def cmd_distrokid_page(a: argparse.Namespace) -> dict[str, Any]:
     pages = [read_json_file(f, "--file") for f in a.file]
     if a.kind == "list":
-        return distrokid.read_list(pages, a.artist)
+        return distrokid.read_list(pages, a.artist, known=a.known_album or [])
     return distrokid.read_release(pages[0], a.artist, a.today or datetime.now(timezone.utc).date().isoformat())
 
 
 def cmd_match_distrokid(a: argparse.Namespace) -> dict[str, Any]:
-    listing = distrokid.read_list([read_json_file(f, "--list-file") for f in a.list_file], a.artist)
+    listing = distrokid.read_list([read_json_file(f, "--list-file") for f in a.list_file], a.artist,
+                                  known=a.known_album or [])
     if not listing["verified"]:
         return {"result": "not verified", "reason": listing["reason"]}
     return distrokid.match(a.title, a.artist, listing["rows"])
@@ -3353,9 +3365,12 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("ensure-release"); s.set_defaults(fn=cmd_ensure_release)
     s = sub.add_parser("distrokid-page"); s.add_argument("--kind", choices=["list", "release"], required=True)
     s.add_argument("--file", action="append", required=True); s.add_argument("--artist", required=True)
-    s.add_argument("--today"); s.set_defaults(fn=cmd_distrokid_page)
+    s.add_argument("--today"); s.add_argument("--known-album", action="append",
+                                              help="an album id the records place on DistroKid (repeat)")
+    s.set_defaults(fn=cmd_distrokid_page)
     s = sub.add_parser("match-distrokid"); s.add_argument("--list-file", action="append", required=True)
     s.add_argument("--title", required=True); s.add_argument("--artist", required=True)
+    s.add_argument("--known-album", action="append", help="an album id the records place on DistroKid (repeat)")
     s.set_defaults(fn=cmd_match_distrokid)
     s = sub.add_parser("story-plan"); s.add_argument("--profile-template-id", required=True)
     s.add_argument("--now"); s.add_argument("--answers"); s.add_argument("--slots")

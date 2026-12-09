@@ -800,6 +800,24 @@ class DistroKid(ScanCase):
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files([p]))
         self.assertEqual((code, out["code"]), (2, "DISTROKID_NOT_VERIFIED"))
 
+    def test_a_list_missing_a_release_the_records_place_on_distrokid_is_not_whole(self):
+        # Review 5 (R5D-4): an expanded list may still lack rows (a scroll with no control, rows that come
+        # after the button's words change); the recipe's records know releases that are on DistroKid, and
+        # a list without one of them is not the whole list, so nothing in it is absent.
+        r = self.begun()
+        r.put(f"release:{OTHER_SPEC}", {"spec": OTHER_SPEC, "title": "Paper Moon", "albumuuid": A3})
+        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
+        self.assertEqual((code, out["code"]), (2, "DISTROKID_NOT_VERIFIED"), out)
+        self.assertIn(A3, out["error"])
+        r.cmr("scan", "begin")
+        r.put("publish:distrokid:paper-moon", {"albumuuid": A3, "status": "published"})
+        r.put(f"release:{OTHER_SPEC}", {"spec": OTHER_SPEC, "title": "Paper Moon"})
+        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
+        self.assertEqual((code, out["code"]), (2, "DISTROKID_NOT_VERIFIED"), out)  # an older record's too
+        r.cmr("scan", "begin")
+        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon"), row(A3, "Rain")])]))
+        self.assertEqual(code, 0, out)
+
     def test_a_whole_list_without_the_song_is_absent(self):
         r = self.begun()
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
