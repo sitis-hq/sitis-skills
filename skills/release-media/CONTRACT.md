@@ -160,8 +160,138 @@ once a key exists that agents cannot read.
 | `thumb-16x9` | image | — | 1920×1080 | 1280×720 |
 | `thumb-9x16-short`, `thumb-9x16-preview` | image | — | — | — |
 
-A `legacy` asset (adopted, made before the records) is recorded at its size with `below_floor` set;
-`stage` refuses it until it is upscaled.
+No asset is recorded below its floor, adopted ones included (this replaces `below_floor`, which let a
+short file be recorded and refused it at `stage`): an old file that misses its floor or its shape is
+offered to the owner instead.
+
+## Covers made before the records
+
+A release whose cover step ran before the records has files and no records. The first command that
+reads a cover adopts them (`progress:<spec>:covers.legacy_report` holds one entry per old file:
+`adopted`, `failed`, `unresolved` or `awaiting-owner`, with the reason). The file's role is read from
+its name (`lib/release_media/covers.py`); two files for one role, or a name no role owns, is
+`unresolved`.
+
+- Nothing is adopted or offered while `exposure` is `not verified` (`EXPOSURE_NOT_VERIFIED`).
+- An out release (public or scheduled on YouTube, or listed on the distributor) adopts what passes and
+  reports the rest; no change is offered (`RELEASE_OUT`; a scheduled video is removed on YouTube by hand
+  first).
+- Otherwise a file that passes and was made by the model today's image setting resolves to is adopted
+  silently. A file below its floor offers Upscale or Regenerate; a file of the wrong shape, or one whose
+  upscale failed, offers Regenerate only; a file made by another model offers Regenerate or Keep. The
+  model is read from the old run's own `covers:<spec>` record when it has one, else it is `unknown`.
+- A release that goes out while covers await the owner gets no choice either: the next command that
+  reads a cover adopts what passes and reports the rest.
+- When the YouTube part keeps `nearby_unmatched` uploads, the offer lists them with "None of the listed
+  videos is <title>" and "One of the listed videos is <title>"; nothing is carried out until the first
+  is pressed (`NEARBY_UNCHECKED`), and the second makes the release out (`RELEASE_OUT`).
+- Only "Create cover images" asks (`offer --legacy-covers`); every other step refuses a cover that awaits
+  the owner (`LEGACY_COVER_AWAITING`, naming that step) or failed (`LEGACY_COVER_FAILED`, exit 5).
+- The chain is `cover-1x1-clean` → `cover-16x9` → `cover-9x16` → `cover-9x16-preview`: a Regenerate
+  re-makes every cover below it, and the square with text is always re-made from the clean square.
+- Each label ends with ` · <offer id>`. The first press per cover wins; typed text is ignored; presses
+  after a newer offer superseded the old one are `late`. An answer is remembered in
+  `legacy-covers:<spec>` and used only while the chat still holds the press, the old file is unchanged
+  and, for a Regenerate not yet carried out, the setting's text is unchanged.
+
+## What is out (`publish-scan:<spec>`)
+
+One record per release, the only place that says whether it is out. An incomplete read, a page the
+parser does not recognise or a record that cannot be placed is never "not out" and never `absent`: it
+is `not verified`, or a question to the owner.
+
+- **YouTube.** From the channel named by YouTube Onboarding's `profile:channel` (another channel is
+  `CHANNEL_MISMATCH`). The uploads list must say it is whole (`truncated: false` from youtube-data's
+  `uploads`, with a status row for every item); anything else is `UPLOADS_TRUNCATED`. The tool runs
+  youtube-records' `match-uploads` itself: the release's bound title (below), the song's own length (the approved audio's record, or the latest passed audio
+  run's file, measured) and every record that can own a video, this recipe's (`publish:`, `release:`,
+  `mix:`, `claim:upload:`, `youtube:`; of the claims only an upload's names a video, and the scans' own
+  claims, which the platform keeps for good, would reach the read's limit) and the Mix recipe's whole memory (its id and record count are the
+  briefing's "Reads from other processes" line). The platform's read has no paging: 500 rows, its most,
+  is `RECORDS_CUT`, and fewer Mix records than the briefing states too. A title with words beyond the
+  song's is asked; with another release of the same title, every unrecorded upload is asked. A
+  full-length upload is recorded without asking only when it is the one public full-length video of the
+  song in total; a second one, an upload a record names without a release, and a mix-length one go to
+  the owner. The matcher drops the channel's noise words only beside the title (a bracket, a tag, a
+  segment after a separator): "Love Story" is asked for "Love". An upload whose status was not
+  read leaves the part unverified. Public uploads within 60 days of the release that did not match are
+  kept (`nearby_unmatched`) for the owner's check before covers are offered on a release not out.
+- **The distributor.** From every page of My Music and the release's own page. A list is whole only when
+  the count stated at the list itself (the capture's `count_text`: a line that is only DistroKid's count
+  wording with the list's noun, never a number elsewhere on the page) equals the rows read, or when it
+  has no rows and shows the page's own empty-list text. Until the dry scan has confirmed that wording on
+  the live page (`distrokid.WORDING`), no read proves a list whole. A match on the row's text alone, not
+  its title, is a question; so is an entry another release records, and any entry when another release
+  has the same title. Only "absent" needs a whole list: a lone clean entry of the song, confirmed on its
+  release page, is its listing on any list; it makes the release out, but no date is taken from it until
+  a whole list is read, since another entry of the song may be further down. A sign-in is asked for only when a page is signed out (an
+  error or challenge page is no sign-in problem), at most once per 12 hours for the account
+  (`session-request:DISTROKID_COM_SESSION`, written before the request, so of two steps asking at once
+  one sends it), whichever release asks.
+  The state is read from the status block (or short lines by the release date); a listing whose state is
+  not shown, or whose status block names several states, is `unknown`, never guessed, still listed, so
+  out. Each part records the title it was read under (`title_tokens`); a part read under another title
+  than the bound one is no read, a listing or a public video still counting as out.
+- **The title.** The title a release is read under is bound to the song. In “Create text content” it is
+  the instance's name, which that step sets to the title the owner approved, before anything is read. In
+  every later step it is Task 1's latest passed summary's `Title` row, and the instance's name and the
+  release record's title must equal it (as words); when they differ, or Task 1 has no `Title` row, the
+  owner is asked which title is the song's (buttons, once per set of titles, remembered) and nothing is
+  read until he has said (`TITLE_UNCONFIRMED`); a scheduled run asks nothing and stops.
+- **Questions.** A question is recorded only once its message was sent, and supersedes the older one of
+  its subject then. Passing a superseded question's id is refused (`OFFER_SUPERSEDED`); a press on it
+  still counts for the items only it listed. Each upload or entry is answered by the newest question
+  that listed it, read from the chat by every later scan, with or without `--answers`: an answer is
+  remembered, so a later step, or a run its dependency started, never asks again. "None of these"
+  answers every upload its question listed (public, scheduled or private) and only those: an upload the
+  question did not show (of unread status, recorded, or new since) is never discarded by it, and a new
+  one is asked in a question of its own. An item an open question lists is not asked again, with or
+  without `--answers`: the part records that question's offer. When something new must be asked, the
+  new question lists every item still open with it, so the question it supersedes leaves none behind.
+- **Claims.** One step scans a release at a time (`scan begin` claims `scan:<spec>:<generation>`; the
+  record's `claim` names the run, its start and when it was claimed or last written). A claim never
+  expires on the platform, so a scan never leaves one behind: `scan end` commits it, `scan end --failed
+  <reason>` fails it on any other stop, and a read the tool refuses fails it itself. A claim left by a run
+  that ended anyway is taken over: by a retry of the same step (its chat), by any step once the claiming
+  step has no active run (both fail the old intent: a scan is a read), and after 30 minutes without a
+  write (the platform lets only a live step settle its claim, so that one is left; its writes are
+  refused, the record's claim being no longer its, and it sends no question and asks for no sign-in). The
+  same rules apply to a next generation claimed but named by no record: its claim is failed when the
+  record write after it fails, and one whose step has no active run, or whose step's latest run ended
+  after it was claimed, is taken over; one unchanged for 30 minutes is passed over for the following
+  generation. Another step's live claim is waited on. A step
+  that finds another's scan gets `parts_missing`: the parts it holds that scan lacks, read before this
+  run or (the distributor) under another title, which it reads in the next generation; and
+  `awaiting_answers`: the parts read in this run that wait for the owner, with their question, which it
+  reads with `--answers` rather than ask again.
+- **Freshness.** Each act needs the parts it depends on read in the same run (`SCAN_STALE`): regenerating,
+  upscaling and uploading need both; story Shorts need YouTube; a submission needs the distributor. An
+  upload and the story Shorts need the channel read in this run even when the release is out already, and
+  a submission the distributor even when a video is public: only the distributor says whether the song
+  is on it. A submission's answer is the distributor's state (`submit`: `listed`, `ask` when the song is
+  absent there but out on the channel, or `submit`); an upload's is whether this release's full video is
+  public or scheduled (`upload`: `full-out` or `upload`), never `out` as a whole.
+  The owner's "one of the listed videos is the song" makes the release out for every act.
+  Timestamps are compared as instants, whatever their form. The run's id and start are the platform's
+  own lines in `current-task.md` (`Run id`, `Run started at`, UTC with Z; ADR-666). A briefing without them
+  comes from an older worker: every command that needs the run refuses `RUN_START_MISSING`.
+
+The release and publish kinds are youtube-records' (its rule 17): the scan never writes them, it
+returns the exact youtube-records arguments, and the step runs them. The distributor's date wins over
+a held or committed one, the earlier date going to `moves`; a song live on the distributor is released
+without a publish record. `ensure-release` proposes a date only on a distributor read made in this run
+under the release's title. A dropped release the distributor lists is recorded committed, and the note
+says so. Nothing changed is `keep`.
+
+## Provenance
+
+`artifacts` writes, beside the step's files, `provenance.md` for the owner and `provenance.json` for a
+validator: one row per file with its origin (generated in this run or an earlier one, adopted, upscaled,
+resampled, overlaid, rendered locally, or written by the agent), its model, what it was made from, the
+engine and factor of a fit, and its sha256. Both are rebuilt from the records, never written by hand;
+`verify-artifacts` rebuilds them and compares byte for byte, with "this run" being the run that
+checks, never what the file says of itself. Each record a run makes carries
+`made_in {chat_id, run_id, run_started_at}`; "this run" is the same `run_id`.
 
 ## The fit
 
@@ -198,6 +328,7 @@ with its reason and never used.
 ```
 asset:<spec>:<role>:<n>   a candidate        asset:<spec>:<role>   the approved one
   role, origin (generated | upscaled | resampled | overlaid | rendered | legacy), state (candidate | approved)
+  made_in {chat_id, run_id, run_started_at}         the run that made it
   model, version?, option?, policy {key, text, model, version?, option?}, provider_task_id   iff generated
   regenerate_offer                                  a candidate made by the owner's Redo press
   source_asset, method {engine, passes, factor, from, to, device, seconds, offer?}   iff upscaled | resampled
@@ -205,11 +336,20 @@ asset:<spec>:<role>:<n>   a candidate        asset:<spec>:<role>   the approved 
   source_asset, sources[]                           iff rendered (approval {derived_from: sources})
   s3_key, width, height, bytes, sha256, format, mode   measured by the tool (+ fps, duration_s, codec, sample_rate)
   render {s3_key, width, height, …}, prompt_s3_key, refs   generated images: the render before the fit
-  below_floor, legacy_note                          legacy only
+  legacy {run_id, run_revision_id?, filename, model, decision?}, legacy_note   legacy only
   approved_at, approval {message_id, label} | {derived_from} | {legacy}   approved only
   libraries {pillow, realesrgan-ncnn-py}
 
-progress:<spec>:covers    stage (concept | select-1x1 | 16x9 | 9x16 | preview | finalize | done), approved {role → key}, …
+progress:<spec>:covers    stage (concept | select-1x1 | 16x9 | 9x16 | preview | finalize | done), approved {role → key},
+                          legacy_report [{role, filename, status, reason?, class?, measured?}]?
+publish-scan:<spec>       generation, claim {intent, chat_id, run_id, run_started_at},
+                          youtube {verified, as_of, channel_id, public[], scheduled[], private[], unknown[],
+                                   nearby_unmatched[], questions?}?,
+                          distrokid {state, as_of, title_tokens, rows_read, stated?, reason?, release_date?,
+                                     albumuuid?, evidence_s3_key?, question?, …}?
+session-request:<KEY>     requested_at, domain   (one per account: the last sign-in request to the owner)
+legacy-covers:<spec>      roles {role → {action keep|upscale|regenerate, offer, label, at, filled_by?, legacy, done_at?}},
+                          offers [id], upscale_failed {role → {sha256, reason}}?
 offer:<spec>:<id>         id, subject (an asset key, or policy:<kind>), subjects?, dest?, text? (the setting text asked about),
                           choices [{label, action, asset?, assets?, factor?, engine?, model?, version?, field?, value?}],
                           offered_at, answer {message_id, author_id, text, at}?, choice?,
@@ -218,7 +358,8 @@ policy:<spec>:<kind>      medium, text, model?, version_field?, version?, option
 handoff:<spec>:<dest>     dest, asset, measured, minimum, result (ok | upscaled | re-rendered | refused), at, out
 ```
 
-`covers:` and `cover:` keys are not part of this contract and are never read.
+`covers:` and `cover:` keys are not part of this contract; the one thing read from them is the model
+named by an old cover run, for its covers' provenance.
 
 ## Destinations
 

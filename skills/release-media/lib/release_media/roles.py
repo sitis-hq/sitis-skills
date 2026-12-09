@@ -66,14 +66,4 @@ def role(name: str) -> Role:
 def ratio_off(size: tuple[int, int], target: tuple[int, int]) -> float:
     return abs((size[0] / size[1]) / (target[0] / target[1]) - 1)
 
-
-# A cover file's role from its name, for adopting releases made before the records. The names are the
-# recipe's own (Design, Task 3 step 15: `-text-` and `-preview-` tell the two squares and the two
-# 9:16 files apart). The most specific prefix wins.
-FILE_PREFIXES = [("cover-1x1-text-", "cover-1x1-text"), ("cover-9x16-preview-", "cover-9x16-preview"),
-                 ("cover-1x1-", "cover-1x1-clean"), ("cover-16x9-", "cover-16x9"), ("cover-9x16-", "cover-9x16")]
-
-
-def role_of_filename(filename: str) -> str | None:
-    base = filename.rsplit("/", 1)[-1].lower()
-    return next((r for prefix, r in FILE_PREFIXES if base.startswith(prefix)), None)
+# A cover file's role from its name, for adopting releases made before the records: covers.py.

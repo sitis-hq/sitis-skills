@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata
+from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,13 +35,24 @@ from release_media import engines, policy  # noqa: E402
 from release_media.common import Refusal  # noqa: E402
 
 SPEC = "11111111-1111-4111-8111-111111111111"
-TASK_MD = f"""# Current task
+MIX = "99999999-9999-4999-8999-999999999999"  # "Create Music Release Mix", a recipe this one reads
+TASK_MD = f"""# {{title}}
 Chat id (this chat): `22222222-2222-4222-8222-222222222222`
 Project id: `33333333-3333-4333-8333-333333333333`
 Process id: `44444444-4444-4444-8444-444444444444`
 Spec id: `{SPEC}`
+Run id: `{{run_id}}`
+Run started at: {{run_started_at}}
 Started by: a {{who}} (owner)
+
+
+## Reads from other processes
+
+This process uses the processes below. Address each by its process id, in this run's project (33333333-3333-4333-8333-333333333333) — do not look them up by name.
+
+- "Create Music Release Mix" — process id {MIX}: {{mix_records}} memory records and 0 instances in this project.
 """
+RUN_ID = "88888888-8888-4888-8888-888888888888"
 
 
 def setUpModule():  # noqa: N802
@@ -72,11 +85,17 @@ class Run:
     the platform's run verb; keyword arguments named like a setting set it (None: not stored).
     """
 
-    def __init__(self, who: str = "person", **env: str):
+    def __init__(self, who: str = "person", title: str = "Current task", run_started_at: str | None = None,
+                 **env: str):
         self.dir = Path(tempfile.mkdtemp(prefix="release-media-"))
         self.state = self.dir / "state"
         self.state.mkdir()
-        (self.dir / "current-task.md").write_text(TASK_MD.format(who=who))
+        # The platform writes the run's id and start into the briefing (ADR-666); by default this run
+        # started a moment ago, so a read the test makes now is a read of this run.
+        start = run_started_at or (datetime.now(timezone.utc) - timedelta(seconds=1)) \
+            .isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        (self.dir / "current-task.md").write_text(TASK_MD.format(who=who, title=title, run_id=RUN_ID,
+                                                                 run_started_at=start, mix_records=0))
         settings = {k: env.pop(k, v) for k, v in SETTINGS.items()}
         self.env = {**{k: v for k, v in os.environ.items() if k not in SETTINGS},
                     "PATH": f"{FIX / 'bin'}{os.pathsep}{os.environ['PATH']}",
@@ -108,6 +127,15 @@ class Run:
         except json.JSONDecodeError:
             raise AssertionError(f"not one JSON document (exit {p.returncode}):\n{p.stdout}\n{p.stderr}") from None
 
+    def set_mix_records(self, n: int) -> None:
+        """The count the platform states for the Mix recipe's memory in this project, in the briefing."""
+        task = self.dir / "current-task.md"
+        task.write_text(re.sub(r"\d+ memory records", f"{n} memory records", task.read_text()))
+
+    def drop_reads(self) -> None:
+        task = self.dir / "current-task.md"
+        task.write_text(task.read_text().split("\n\n## Reads from other processes")[0] + "\n")
+
     def load_lines(self, name: str) -> list:
         p = self.state / name
         return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
@@ -133,6 +161,17 @@ class Run:
     def reply(self, text: str) -> None:
         self.save("replies.json", [{"text": text, "message_id": "m-owner", "author_id": "owner",
                                     "created_at": "9999-01-01T00:00:00Z"}])
+
+    def replies(self, *items: str | tuple[str, str]) -> None:
+        """The person's messages in order: a text (pressed or typed) or (text, created_at)."""
+        out = []
+        for n, item in enumerate(items, start=1):
+            text, at = item if isinstance(item, tuple) else (item, f"9999-01-01T00:00:{n:02d}Z")
+            out.append({"text": text, "message_id": f"m-owner-{n}", "author_id": "owner", "created_at": at})
+        self.save("replies.json", out)
+
+    def messages(self) -> list[dict]:
+        return self.load_lines("messages.jsonl")
 
     def s3_put(self, key: str, src: Path) -> str:
         dest = self.state / "s3" / key
@@ -672,12 +711,15 @@ class GenerateImage(RunCase):
         self.assertEqual((code, out["code"]), (2, "ALREADY_APPROVED"))
         self.assertEqual(r.load("submits.json", []), [])
 
-    def test_covers_made_before_the_records_are_adopted_first(self):
+    def test_covers_made_before_the_records_wait_for_the_platforms_to_be_read(self):
         r = self.run_()
-        r.save("artifacts.json", [{"specId": SPEC, "artifacts": [{"filename": "cover-16x9-a.png", "s3Key": "k"}]}])
+        r.save("artifacts.json", [{"specId": SPEC, "chatId": "x", "run": {"id": "r1", "status": "completed"},
+                                   "latestRun": {"id": "r1", "status": "completed"},
+                                   "artifacts": [{"filename": "cover-16x9.png", "s3Key": "k"}]}])
         (r.dir / "prompt.txt").write_text("p")
         code, out = r.cmr("generate-image", "--role", "cover-16x9", "--prompt-file", "prompt.txt")
-        self.assertEqual((code, out["code"]), (2, "COVERS_NOT_ADOPTED"))
+        self.assertEqual((code, out["code"]), (2, "EXPOSURE_NOT_VERIFIED"))
+        self.assertEqual(r.load("submits.json", []), [])
 
     def test_an_engine_that_cannot_run_is_exit_7_and_the_paid_render_is_kept(self):
         r = self.run_(FAKE_ENGINE_BROKEN="1")
@@ -1189,7 +1231,8 @@ class OfferAndApprove(RunCase):
         self.assertEqual(code, 0, out)
         rec = r.records()[f"asset:{SPEC}:scene-a"]
         self.assertEqual((rec["state"], rec["approval"]["message_id"]), ("approved", "m-owner"))
-        self.assertEqual(r.records()[f"progress:{SPEC}:covers"]["approved"], {"scene-a": f"asset:{SPEC}:scene-a"})
+        # A scene needs no covers' progress record: the story Shorts step resumes from the scene records.
+        self.assertNotIn(f"progress:{SPEC}:covers", r.records())
 
     def test_a_reply_that_is_not_the_button_approves_nothing(self):
         r = self.run_()
@@ -1278,7 +1321,10 @@ class OfferAndApprove(RunCase):
         for key in keys:
             code, out = r.cmr("record", "approve", "--asset", key, "--offer", offer["offer"])
             self.assertEqual(code, 0, out)
-        self.assertEqual(sorted(r.records()[f"progress:{SPEC}:covers"]["approved"]), ["scene-a", "scene-b"])
+        for scene in ("scene-a", "scene-b"):
+            self.assertEqual(r.records()[f"asset:{SPEC}:{scene}"]["state"], "approved")
+        # A scene is no cover: the story Shorts step resumes from the scene records, not the covers' progress.
+        self.assertNotIn(f"progress:{SPEC}:covers", r.records())
 
     def test_a_scheduled_run_asks_nothing(self):
         r = self.run_(who="schedule")
@@ -1297,34 +1343,25 @@ class OfferAndApprove(RunCase):
 
 
 class Upscale(RunCase):
-    def legacy(self, r: Run, size=(960, 540)) -> str:
-        key = r.s3_put("projects/p/cover-16x9-old.png", image(r.dir / "old.png", size))
-        r.save("artifacts.json", [{"specId": SPEC, "artifacts": [{"filename": "cover-16x9-old.png", "s3Key": key}]}])
-        code, out = r.cmr("adopt")
-        self.assertEqual(code, 0, out)
-        return out["adopted"]["cover-16x9"]["asset"]
+    """The per-file upscale offer, for a cover a destination needs larger (adoption: test_legacy_covers)."""
 
-    def test_adopt_records_old_covers_as_legacy_and_marks_what_is_below_its_floor(self):
-        r = self.run_()
-        key = self.legacy(r)
-        rec = r.records()[key]
-        self.assertEqual((rec["origin"], rec["below_floor"], rec["width"]), ("legacy", True, 960))
-        code, out = r.cmr("adopt")
-        self.assertEqual((code, out["code"]), (2, "ALREADY_ADOPTED"))
-
-    def test_a_legacy_cover_below_its_floor_is_not_handed_off(self):
-        r = self.run_()
-        key = self.legacy(r)
-        code, out = r.cmr("stage", "--dest", "template-cover-16x9", "--asset", key, "--out", "out/c.png")
-        self.assertEqual((code, out["code"]), (5, "LEGACY_BELOW_FLOOR"))
-        self.assertFalse((r.dir / "out").exists())
+    def legacy(self, r: Run, size=(1920, 1080)) -> str:
+        from release_media import measure
+        path = image(r.dir / "old.png", size)
+        m = measure.image(path)
+        key = f"asset:{SPEC}:cover-16x9"
+        r.put(key, {"v": 1, "role": "cover-16x9", "origin": "legacy", "state": "approved",
+                    "s3_key": r.s3_put("projects/p/cover-16x9-old.png", path), "width": m["width"],
+                    "height": m["height"], "bytes": m["bytes"], "sha256": m["sha256"],
+                    "legacy_note": "made before the records", "approved_at": "2026-12-09"})
+        return key
 
     def test_the_owners_upscale_fits_it_to_the_target_and_it_then_hands_off(self):
         r = self.run_()
         key = self.legacy(r)
         code, offer = r.cmr("offer", "--subject", key, "--choices", "upscale,stop")
         self.assertEqual(code, 0, offer)
-        self.assertIn("×4.0 (Real-ESRGAN)", offer["choices"][0]["label"])
+        self.assertIn("×2.0 (Real-ESRGAN)", offer["choices"][0]["label"])
         r.reply(offer["choices"][0]["label"])
         code, out = r.cmr("upscale", "--offer", offer["offer"])
         self.assertEqual(code, 0, out)
@@ -1333,7 +1370,7 @@ class Upscale(RunCase):
                          ("upscaled", 3840, 2160, 1))
         kept = r.records()[rec["source_asset"]]  # the file it was made from keeps its own record
         self.assertNotEqual(rec["source_asset"], f"asset:{SPEC}:cover-16x9")
-        self.assertEqual((kept["origin"], kept["state"], kept["width"]), ("legacy", "replaced", 960))
+        self.assertEqual((kept["origin"], kept["state"], kept["width"]), ("legacy", "replaced", 1920))
         code, out = r.cmr("stage", "--dest", "template-cover-16x9", "--asset", f"asset:{SPEC}:cover-16x9",
                           "--out", "out/c.png")
         self.assertEqual(code, 0, out)

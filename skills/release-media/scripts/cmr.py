@@ -19,18 +19,21 @@ import secrets
 import shutil
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-from release_media import chat, engines, measure, memory, policy, providers, records, storage  # noqa: E402
-from release_media.common import EXIT_SHORT, Refusal, note, run  # noqa: E402
+from release_media import (  # noqa: E402
+    chat, covers, distrokid, engines, exposure, measure, memory, policy, provenance, providers, records, storage, story,
+)
+from release_media.common import EXIT_SHORT, Refusal, note, run, ts  # noqa: E402
 from release_media.context import RunContext, read_context  # noqa: E402
 from release_media.destinations import DESTINATIONS, destination, failures  # noqa: E402
 from release_media.roles import (  # noqa: E402
-    CLIPS, MIN_SONG_SECONDS, ROLES, Role, ratio_off, role, role_of_filename,
+    CLIPS, MIN_SONG_SECONDS, RATIO_TOLERANCE, ROLES, Role, ratio_off, role,
 )
 
 OVERLAY_SCRIPT = HERE / "overlay-cover-text.py"
@@ -338,7 +341,7 @@ def cmd_generate_image(a: argparse.Namespace) -> dict[str, Any]:
         raise Refusal("ROLE_NOT_GENERATED", f"{rl.name} is not generated as an image")
     refuse_approved(ctx, (rl.name,), a.offer, "generate-image")
     if rl.name in COVER_ROLES:
-        refuse_unadopted(ctx)
+        legacy_gate(ctx, rl.name)
     prompt = Path(a.prompt_file).read_text(encoding="utf-8").strip()
     if not prompt:
         raise Refusal("PROMPT_EMPTY", f"{a.prompt_file} is empty")
@@ -368,7 +371,7 @@ def cmd_generate_image(a: argparse.Namespace) -> dict[str, Any]:
     m_fit = measured_record(fitted, "image")
     fit_key = storage.upload(fitted, name=f"{rl.name}-{m_fit['width']}x{m_fit['height']}.png")
     rec = records.build(
-        "asset", role=rl.name, origin="generated", state="candidate", **policy_fields(resolved),
+        "asset", role=rl.name, origin="generated", state="candidate", made_in=made_in(ctx), **policy_fields(resolved),
         provider_task_id=task_id, s3_key=fit_key, **m_fit, prompt_s3_key=prompt_key, refs=a.ref or None,
         render={"s3_key": render_key, **m_render}, method=method, libraries=libraries(),
         regenerate_offer=a.offer, made_at=records.now_iso())
@@ -443,25 +446,6 @@ def consume_regenerate(ctx: RunContext, offer_id: str, roles: tuple[str, ...], t
         raise Refusal("OFFER_USED", f"offer {offer_id} changed while it was being used; it is not used twice") from None
 
 
-def refuse_unadopted(ctx: RunContext) -> None:
-    if memory.query(ctx, f"asset:{ctx.spec_id}:cover-", limit=1):
-        return
-    data = memory_platform_artifacts(ctx)
-    for inst in data:
-        if inst.get("specId") != ctx.spec_id:
-            continue
-        if any(role_of_filename(x.get("filename") or "") for x in inst.get("artifacts") or []):
-            raise Refusal("COVERS_NOT_ADOPTED", "this release has cover files from before the records; the "
-                          "owner runs `cmr.py adopt` first")
-
-
-def memory_platform_artifacts(ctx: RunContext) -> list[dict[str, Any]]:
-    from release_media.proc import platform
-    data = platform(["list-step-artifacts", "--spec-template-id", ctx.process_id, "--project-id",
-                     ctx.project_id, "--step-name", COVER_STEP])
-    return (data or {}).get("instances", []) if isinstance(data, dict) else []
-
-
 def cmd_generate_video(a: argparse.Namespace) -> dict[str, Any]:
     """A clip of an approved scene, at the model's defaults (or the setting's own resolution word).
 
@@ -493,7 +477,7 @@ def cmd_generate_video(a: argparse.Namespace) -> dict[str, Any]:
     clip = storage.fetch_url(urls[0], scratch(f"{rl.name}.mp4"))
     m = measured_record(clip, "video")
     key_s3 = storage.upload(clip, name=f"{rl.name}.mp4")
-    rec = records.build("asset", role=rl.name, origin="generated", state="candidate", **policy_fields(resolved),
+    rec = records.build("asset", role=rl.name, origin="generated", state="candidate", made_in=made_in(ctx), **policy_fields(resolved),
                         provider_task_id=task_id, s3_key=key_s3, source_asset=base["_key"], **m,
                         regenerate_offer=a.offer, made_at=records.now_iso())
     key = next_candidate(ctx, rl.name, rec)
@@ -536,7 +520,7 @@ def cmd_generate_music(a: argparse.Namespace) -> dict[str, Any]:
     for n, f, clip, m in fetched:
         rl = role(f"audio-final-{n}")
         key_s3 = storage.upload(clip, name=f"{task_id}_{n}.mp3")
-        rec = records.build("asset", role=rl.name, origin="generated", state="candidate", **policy_fields(resolved),
+        rec = records.build("asset", role=rl.name, origin="generated", state="candidate", made_in=made_in(ctx), **policy_fields(resolved),
                             provider_task_id=task_id, audio_id=f.get("audio_id"), s3_key=key_s3, **m,
                             regenerate_offer=a.offer, made_at=records.now_iso())
         out.append({"asset": next_candidate(ctx, rl.name, rec), "audio_id": f.get("audio_id"), "measured": m,
@@ -574,7 +558,7 @@ def check_against(rl: Role | None, dest_name: str | None, m: dict[str, Any]) -> 
         d = destination(dest_name)
         return failures(d, m), d.remedy
     assert rl is not None
-    fails = floor_failures(rl, m)
+    fails = check_role(rl, m)
     return fails, "offer an upscale" if fails and rl.medium == "image" else ("re-render" if fails else None)
 
 
@@ -614,7 +598,7 @@ ASSET_ACTIONS = ("approve", "approve-all", "regenerate", "upscale", "resample", 
 def price_text(p: dict[str, Any]) -> str:
     if p.get("credits") is None:
         return "price not stated"
-    return f"{p['credits']:g} credits/{p.get('unit') or 'generation'}" + (" + references" if p.get("note") else "")
+    return f"{p['credits']:g} {providers.current().CURRENCY}/{p.get('unit') or 'generation'}" + (" + references" if p.get("note") else "")
 
 
 def subject_name(subj: str) -> str:
@@ -651,6 +635,8 @@ def cmd_offer(a: argparse.Namespace) -> dict[str, Any]:
     ctx = read_context()
     ctx.need("spec_id", "chat_id", "process_id")
     started_by_person(ctx)
+    if a.legacy_covers:
+        return offer_legacy_covers(ctx)
     oid = secrets.token_hex(2)
     if a.policy:
         setting, choices, text = offer_policy(ctx, a.policy, oid)
@@ -713,6 +699,8 @@ def cmd_offer(a: argparse.Namespace) -> dict[str, Any]:
 def cmd_await(a: argparse.Namespace) -> dict[str, Any]:
     ctx = read_context()
     ctx.need("spec_id", "chat_id", "process_id")
+    if a.per_subject:
+        return await_per_subject(ctx, a)
     offer = read_offer(ctx, a.offer)
     reply = chat.first_reply(ctx, offer["offered_at"], a.timeout)
     if reply is None:
@@ -743,7 +731,7 @@ def cmd_fit(a: argparse.Namespace) -> dict[str, Any]:
     if src is not None:
         key_s3 = storage.upload(fitted, name=f"{rl.name}-{m['width']}x{m['height']}.png")
         origin = "upscaled" if method["passes"] else "resampled"
-        rec = records.build("asset", role=rl.name, origin=origin, state="candidate", source_asset=src["_key"],
+        rec = records.build("asset", role=rl.name, origin=origin, state="candidate", made_in=made_in(ctx), source_asset=src["_key"],
                             method=method, s3_key=key_s3, **m, libraries=libraries(), made_at=records.now_iso())
         out["asset"] = next_candidate(ctx, rl.name, rec)
         out["s3_key"] = key_s3
@@ -757,7 +745,7 @@ def cmd_upscale(a: argparse.Namespace) -> dict[str, Any]:
     v = verified(ctx, a.offer, ("upscale", "resample"))
     offer = v["offer"]
     engine_allowed = v["choice"]["action"] == "upscale"  # Resample: the same fit without the engine
-    src = read_asset(ctx, offer["subject"])
+    src = read_cover(ctx, offer["subject"])
     check_chain(ctx, src)
     rl = role(src["role"])
     if rl.name == "cover-1x1-text":
@@ -777,7 +765,7 @@ def cmd_upscale(a: argparse.Namespace) -> dict[str, Any]:
         source = next_candidate(ctx, rl.name, records.build("asset", **{**strip(src), "state": "replaced",
                                                                         "replaced_at": records.now_iso()}))
     rec = records.build("asset", role=rl.name, origin="upscaled" if method["passes"] else "resampled",
-                        state="approved", source_asset=source, method=method, s3_key=key_s3, **m,
+                        state="approved", made_in=made_in(ctx), source_asset=source, method=method, s3_key=key_s3, **m,
                         approved_at=records.now_iso(), approval=approval, libraries=libraries())
     key = records.asset_key(ctx.spec_id, rl.name)
     existing = memory.get(ctx, key)
@@ -790,7 +778,7 @@ def cmd_overlay(a: argparse.Namespace) -> dict[str, Any]:
     ctx = read_context()
     ctx.need("spec_id", "process_id", "project_id")
     need_pillow()
-    src = read_asset(ctx, a.asset)
+    src = read_cover(ctx, a.asset)
     if src.get("role") != "cover-1x1-clean" or (src.get("state") != "approved" and not a.preview):
         raise Refusal("OVERLAY_SOURCE", "overlay takes the approved clean square (cover-1x1-clean) only; a "
                       "candidate gets a transient preview with --preview")
@@ -816,7 +804,7 @@ def cmd_overlay(a: argparse.Namespace) -> dict[str, Any]:
         # A helper for the owner's choice between candidates: shown, never recorded or handed off.
         return {"preview_of": src["_key"], "measured": m, "local_file": str(out)}
     key_s3 = storage.upload(out, name=f"cover-1x1-text-{m['width']}x{m['height']}.png")
-    rec = records.build("asset", role="cover-1x1-text", origin="overlaid", state="approved",
+    rec = records.build("asset", role="cover-1x1-text", origin="overlaid", state="approved", made_in=made_in(ctx),
                         source_asset=src["_key"], s3_key=key_s3, **m, overlay_text=text,
                         approved_at=records.now_iso(), approval={"derived_from": src["_key"]},
                         libraries=libraries())
@@ -828,7 +816,8 @@ def cmd_overlay(a: argparse.Namespace) -> dict[str, Any]:
 
 
 def mark_approved(ctx: RunContext, role_name: str, key: str) -> None:
-    if role_name not in COVER_ROLES and not role_name.startswith("scene-"):
+    # Covers only: a scene needs no progress record, the story Shorts step resumes from the scene records.
+    if role_name not in COVER_ROLES:
         return
     pkey = f"progress:{ctx.spec_id}:covers"
     for _ in range(3):
@@ -946,7 +935,7 @@ def record_rendered(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     if short:
         raise Refusal("BELOW_FLOOR", "; ".join(short) + " — re-render it from its sources", EXIT_SHORT, measured=m)
     key_s3 = storage.upload(path, name=path.name)
-    rec = records.build("asset", role=rl.name, origin="rendered", state="approved", source_asset=a.source[0],
+    rec = records.build("asset", role=rl.name, origin="rendered", state="approved", made_in=made_in(ctx), source_asset=a.source[0],
                         sources=a.source, s3_key=key_s3, **m, approved_at=records.now_iso(),
                         approval={"derived_from": a.source})
     key = records.asset_key(ctx.spec_id, rl.name)
@@ -959,10 +948,7 @@ def cmd_stage(a: argparse.Namespace) -> dict[str, Any]:
     ctx = read_context()
     ctx.need("spec_id", "process_id", "project_id")
     d = destination(a.dest)
-    rec = read_asset(ctx, a.asset)
-    if rec.get("origin") == "legacy" and rec.get("below_floor"):
-        raise Refusal("LEGACY_BELOW_FLOOR", f"{a.asset} was adopted below its floor; it is upscaled before any "
-                      "hand-off", EXIT_SHORT, offer_hint=d.remedy)
+    rec = read_cover(ctx, a.asset)
     if rec.get("state") != "approved":
         raise Refusal("NOT_APPROVED", f"{a.asset} is not approved")
     if rec.get("role") not in d.roles:
@@ -1022,41 +1008,33 @@ def reencode_under(path: Path, max_bytes: int, matte: str = "white") -> Path:
 
 
 def cmd_adopt(a: argparse.Namespace) -> dict[str, Any]:
+    """Adoption on demand, for audit and tests; every command that reads a cover adopts on first need."""
     ctx = read_context()
     ctx.need("spec_id", "process_id", "project_id")
     need_pillow()
-    if memory.query(ctx, f"asset:{ctx.spec_id}:", limit=1):
-        raise Refusal("ALREADY_ADOPTED", "this release has asset records already")
-    found: dict[str, dict[str, Any]] = {}
-    for inst in memory_platform_artifacts(ctx):
-        if inst.get("specId") != ctx.spec_id:
-            continue
-        for art in inst.get("artifacts") or []:
-            r = role_of_filename(art.get("filename") or "")
-            if r and art.get("s3Key") and r not in found:
-                found[r] = art
-    if not found:
-        raise Refusal("NOTHING_TO_ADOPT", "the cover step has no cover files for this release")
-    adopted = {}
-    note_text = f"adopted {records.now_iso()[:10]}; made before the records"
-    for r, art in sorted(found.items()):
-        path = storage.download(art["s3Key"], scratch(art.get("filename") or r))
-        m = measured_record(path, "image")
-        rl = ROLES[r]
-        rec = records.build("asset", role=r, origin="legacy", state="approved", s3_key=art["s3Key"], **m,
-                            below_floor=bool(floor_failures(rl, m)) or None, legacy_note=note_text,
-                            approved_at=records.now_iso(), approval={"legacy": True})
-        key = records.asset_key(ctx.spec_id, r)
-        write(ctx, key, rec)
-        adopted[r] = {"asset": key, "width": m["width"], "height": m["height"],
-                      "below_floor": rec.get("below_floor", False)}
-    pkey = f"progress:{ctx.spec_id}:covers"
-    write(ctx, pkey, records.build("progress", stage="done", approved={r: v["asset"] for r, v in adopted.items()}))
-    return {"adopted": adopted, "progress": pkey}
+    if memory.query(ctx, f"asset:{ctx.spec_id}:cover-", limit=1) and not a.dry_run:
+        raise Refusal("ALREADY_ADOPTED", "this release has cover records already")
+    out = adopt_legacy(ctx, dry_run=a.dry_run)
+    if out is None:
+        raise Refusal("NOTHING_TO_ADOPT", "the cover step has no passed run with cover files for this release")
+    return out
+
+
+def read_cover(ctx: RunContext, key: str) -> dict[str, Any]:
+    """An asset record, after adopting this release's old covers on first need; a missing old one says why."""
+    if key.startswith(f"asset:{ctx.spec_id}:cover-"):
+        ensure_adopted(ctx)
+        if memory.get(ctx, key) is None:
+            why = legacy_refusal(ctx, records.parse_key(key)[2])
+            if why is not None:
+                raise why
+    return read_asset(ctx, key)
 
 
 def cmd_get(a: argparse.Namespace) -> dict[str, Any]:
     ctx = read_context()
+    if ctx.spec_id and a.key.startswith(f"asset:{ctx.spec_id}:cover-"):
+        ensure_adopted(ctx)
     entry = memory.get(ctx, a.key)
     if entry is None:
         return {"key": a.key, "found": False}
@@ -1068,6 +1046,9 @@ def cmd_get(a: argparse.Namespace) -> dict[str, Any]:
 
 def cmd_query(a: argparse.Namespace) -> dict[str, Any]:
     ctx = read_context()
+    if ctx.spec_id and (f"asset:{ctx.spec_id}:cover-".startswith(a.prefix) or
+                        a.prefix.startswith(f"asset:{ctx.spec_id}:cover-")) and a.prefix.startswith("asset:"):
+        ensure_adopted(ctx)
     ok, refused = [], []
     for entry in memory.query(ctx, a.prefix):
         data, why = records.validated(entry)
@@ -1135,6 +1116,2106 @@ def cmd_audit_recipe(a: argparse.Namespace) -> dict[str, Any]:
     return {"drift": bool(findings), "findings": findings}
 
 
+# ── what is out: exposure, the scan, and the release date ─────────────────────────────────────────
+
+SCAN_SOURCE_YOUTUBE = "Create Music Release (backfill from the channel)"
+SCAN_SOURCE_DISTROKID = "Create Music Release (from the distributor)"
+SESSION_KEY = "DISTROKID_COM_SESSION"
+DISTRIBUTOR_DOMAIN = "distrokid.com"
+AUDIO_STEP = "Generate audio"
+
+
+def made_in(ctx: RunContext) -> dict[str, Any]:
+    """Which chat and which run of it made a record; "this run" against "an earlier run" is told by it."""
+    return {"chat_id": ctx.chat_id, "run_id": ctx.run_id, "run_started_at": ctx.started()}
+
+
+def config_value(key: str, *, required: bool = True) -> str | None:
+    """A project setting read through the platform, never the environment (a run's env can be set by hand)."""
+    value, _ = policy.stored_setting(key)
+    value = value.strip() if isinstance(value, str) else None
+    if required and not value:
+        raise Refusal("SETTING_MISSING", f"{key} is not set for this project; the owner sets it on the credentials "
+                      "page", key=key)
+    return value
+
+
+def raw_record(ctx: RunContext, key: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """A record of another skill's kind (youtube-records' release and publish): its data and its entry."""
+    entry = memory.get(ctx, key)
+    data = (entry or {}).get("data")
+    return (data if isinstance(data, dict) else None), entry
+
+
+def scan_record(ctx: RunContext) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    key = f"publish-scan:{ctx.spec_id}"
+    entry = memory.get(ctx, key)
+    if entry is None:
+        return None, None
+    data, why = records.validated(entry)
+    if data is None:
+        raise Refusal("RECORD_REFUSED", f"{key} is not a record this tool wrote: {why}")
+    return data, entry
+
+
+def release_publishes(ctx: RunContext) -> list[dict[str, Any]]:
+    return [e["data"] for e in memory.query_all(ctx, "publish:")
+            if isinstance(e.get("data"), dict) and e["data"].get("release") == ctx.spec_id]
+
+
+def exposure_now(ctx: RunContext, fresh_for: str | None = None, since: str | None = None) -> dict[str, Any]:
+    ctx.need("spec_id", "process_id", "project_id")
+    scan, _ = scan_record(ctx)
+    release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
+    answer = exposure.compute(scan, release_publishes(ctx), release, run_started=ctx.started(),
+                              title=release_title(ctx, release))
+    # The owner's "one of the listed videos is the song" (asked with the old covers) is an answer about
+    # the channel, so it makes the release out for every act, not for the covers only.
+    said = legacy_record(ctx)[0].get("nearby") or {}
+    if said.get("action") == "is-song":
+        near = {v["video_id"]: v for v in ((scan or {}).get("youtube") or {}).get("nearby_unmatched") or []}
+        answer["out"] = True
+        answer["owner_says_out"] = [{"video_id": vid, "title": near.get(vid, {}).get("title")}
+                                    for vid in said.get("videos") or []]
+    if fresh_for is not None:
+        exposure.check_fresh(answer, fresh_for, ctx.started(), since)
+    return answer
+
+
+def out_refusal(exp: dict[str, Any], what: str) -> Refusal:
+    """Why nothing is offered or carried out for an out release, naming what is out."""
+    parts = []
+    if exp["public"]:
+        parts.append("public on YouTube: " + ", ".join(p["video_id"] for p in exp["public"]))
+    if exp["scheduled"]:
+        parts.append("scheduled on YouTube: " + ", ".join(s["video_id"] for s in exp["scheduled"])
+                     + " (it is scheduled on YouTube: remove it on YouTube by hand first if the covers must change)")
+    if exposure._listed(exp["distrokid"].get("state")):
+        parts.append(f"listed on the distributor ({exp['distrokid']['state']})")
+    if exp.get("owner_says_out"):
+        parts.append("the owner says one of these uploads is the song: "
+                     + ", ".join(v["video_id"] for v in exp["owner_says_out"]))
+    return Refusal("RELEASE_OUT", f"this release is out — {'; '.join(parts)}: {what}", exposure=exp)
+
+
+def cmd_exposure(a: argparse.Namespace) -> dict[str, Any]:
+    ctx = read_context()
+    return exposure_now(ctx, a.fresh_for)
+
+
+def foreign_record(ctx: RunContext, template_id: str, key: str) -> dict[str, Any] | None:
+    from release_media.proc import platform
+    ctx.need("project_id")
+    data = platform(["get-template-record", "--spec-template-id", template_id, "--project-id", ctx.project_id,
+                     "--key", key])
+    data = (data or {}).get("data") if isinstance(data, dict) and "data" in data else data
+    return data if isinstance(data, dict) and data else None
+
+
+def channel_profile(ctx: RunContext, template_id: str) -> dict[str, Any]:
+    prof = foreign_record(ctx, template_id, "profile:channel")
+    if not prof or not prof.get("channel_id"):
+        raise Refusal("PROFILE_MISSING", "profile:channel is missing in YouTube Onboarding's memory: the owner re-runs "
+                      "its \"Create the channel\"; nothing is read without the channel it names")
+    return prof
+
+
+TEXT_STEP = "Create text content"
+# Task 1's summary row holding the approved song's title (design, "Task Artifacts", Task 1).
+TITLE_ROW = re.compile(r"^\|\s*Title\s*\|\s*(.+?)\s*\|\s*$", re.M)
+
+
+def task_one_title(data: dict[str, Any]) -> str | None:
+    """The Title row of Task 1's latest passed summary, as `get-spec-context` returns it."""
+    for t in data.get("tasks") or []:
+        if isinstance(t, dict) and t.get("name") == TEXT_STEP:
+            m = TITLE_ROW.search(str(((t.get("artifacts") or {}).get("summary")) or ""))
+            if m:
+                return m.group(1)
+    return None
+
+
+def title_answer(ctx: RunContext, candidates: list[str]) -> str | None:
+    """The title the owner pressed, if it is still one of the titles in disagreement."""
+    got = scan_answers(ctx, None, "title").get("title")
+    if not got or got.get("action") != "is-title":
+        return None
+    offer = read_offer(ctx, got["offer"])
+    chosen = next((c.get("title") for c in offer.get("choices") or [] if c.get("label") == got.get("label")), None)
+    return next((c for c in candidates if chosen and distrokid.tokens(c) == distrokid.tokens(chosen)), None)
+
+
+def release_title(ctx: RunContext, release: dict[str, Any] | None) -> str:
+    """The title a release is read under, bound to the song: never a name nothing checked.
+
+    Task 1 approves the song's title with the owner and names the instance after it before anything is
+    read (1.7a), so in Task 1 the instance's name is the title. Every later step reads it only when the
+    instance's name, Task 1's Title row and the release record's title agree; otherwise the owner says
+    which is the song's (a press, remembered), and until then nothing is read: the owner may rename an
+    instance in the list, and a name read as the title gave "absent" for a song that was out.
+    """
+    from release_media.proc import platform
+    ctx.need("chat_id")
+    data = platform(["get-spec-context", "--chat-id", ctx.chat_id]) or {}
+    if data.get("spec_id") and data["spec_id"] != ctx.spec_id:
+        raise Refusal("RUN_CONTEXT_MISSING", f"this chat's instance is {data['spec_id']}, not {ctx.spec_id}")
+    name = data.get("spec_name")
+    if ctx.step_title == TEXT_STEP:
+        title, source = name, "the instance's name"
+    else:
+        first, recorded = task_one_title(data), (release or {}).get("title")
+        named = [t for t in (first, name, recorded) if t and distrokid.tokens(t)]
+        candidates = [t for i, t in enumerate(named) if distrokid.tokens(t) not in
+                      [distrokid.tokens(u) for u in named[:i]]]
+        if not candidates:
+            title, source = first or name, f"{TEXT_STEP}'s Title row and the instance's name"
+        elif first and len(candidates) == 1:
+            title, source = first, f"{TEXT_STEP}'s Title row"
+        else:
+            title = title_answer(ctx, candidates)
+            if title is None:
+                raise title_question(ctx, first, name, recorded, candidates)
+            source = "the owner's answer"
+    if not distrokid.tokens(title or ""):
+        raise Refusal("TITLE_MISSING", f"{source} gives no title with words ({title!r}): Task 1 names the instance "
+                      "after the approved song before the platforms are read")
+    return title
+
+
+def title_question(ctx: RunContext, first: str | None, name: str | None, recorded: str | None,
+                   candidates: list[str]) -> Refusal:
+    """Ask the owner which title is the song's (once per set of titles), and refuse until he has said."""
+    said = [f"{TEXT_STEP} approved {first!r}" if first else f"{TEXT_STEP} has no passed summary with a Title row",
+            f"the instance is named {name!r}"] + ([f"the release record says {recorded!r}"] if recorded else [])
+    asked = None
+    shown = [[distrokid.tokens(c.get("title") or "") for c in o.get("choices") or []] for o in open_offers(ctx, "title")]
+    if candidates and ctx.started_by == "person" and [distrokid.tokens(c) for c in candidates] not in shown:
+        choices = [{"label": f"The song is {c}", "action": "is-title", "subject": "title", "title": c}
+                   for c in candidates]
+        asked = offer_questions(ctx, "title", "The release's title is not certain: " + "; ".join(said) + ". Which "
+                                "is the song's title? Nothing is read on YouTube or DistroKid until you say.", choices)
+    return Refusal("TITLE_UNCONFIRMED", "the title this release is read under is not certain: " + "; ".join(said)
+                   + (f". The owner is asked (offer {asked['offer']}): `cmr.py await --offer {asked['offer']}`, then "
+                      "the read again" if asked else ". A person starts the step to be asked which is the song's"),
+                   **({"offer": asked["offer"]} if asked else {}))
+
+
+def read_json_file(path: str, what: str) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise Refusal("USAGE", f"{what} {path} is not readable JSON: {e}") from None
+
+
+def own_claim(ctx: RunContext, claim: dict[str, Any]) -> bool:
+    return (claim.get("chat_id") == ctx.chat_id and claim.get("run_id") == ctx.run_id
+            and claim.get("run_started_at") == ctx.started())
+
+
+def scan_claim_holds(ctx: RunContext, rec: dict[str, Any] | None) -> None:
+    claim = (rec or {}).get("claim") or {}
+    if not own_claim(ctx, claim) or claim.get("ended"):
+        raise Refusal("SCAN_NOT_CLAIMED", "this run has not claimed the scan of this release, or its claim has ended: "
+                      "`cmr.py scan begin` first (one scanner at a time), or `--dry-run` to read without writing")
+
+
+def write_part(ctx: RunContext, part: str, value: dict[str, Any]) -> None:
+    """One part of the scan record, written on the version read; a lost race merges it into the newer one."""
+    key = f"publish-scan:{ctx.spec_id}"
+    for attempt in (1, 2):
+        data, entry = scan_record(ctx)
+        scan_claim_holds(ctx, data)
+        merged = {k: v for k, v in (data or {}).items() if k != "v"}
+        merged[part] = value
+        # Each write renews the claim's lease: a scanner still writing is alive.
+        merged["claim"] = {**merged["claim"], "renewed_at": records.now_iso()}
+        try:
+            write(ctx, key, records.build("publish-scan", **merged),
+                  replace={"_updated_at": entry.get("updatedAt")} if entry else None)
+            return
+        except memory.Conflict:
+            if attempt == 2:
+                raise
+
+
+def audio_seconds(ctx: RunContext) -> float | None:
+    """The song's length: the approved audio's record, or the latest passed audio run's file."""
+    for role_name in SONG_ROLES:
+        entry = memory.get(ctx, records.asset_key(ctx.spec_id, role_name))
+        data = (entry or {}).get("data") or {}
+        if isinstance(data.get("duration_s"), (int, float)):
+            return float(data["duration_s"])
+    for inst in step_instances(ctx, AUDIO_STEP)["instances"]:
+        if inst.get("specId") != ctx.spec_id or not inst.get("run"):
+            continue
+        for art in inst.get("artifacts") or []:
+            if art.get("s3Key") and str(art.get("filename") or "").lower().endswith((".mp3", ".wav", ".m4a", ".flac")):
+                m = measure.media(storage.download(art["s3Key"], scratch("audio" + Path(art["filename"]).suffix)))
+                if m.get("duration_s"):
+                    return float(m["duration_s"])
+    return None
+
+
+def offer_questions(ctx: RunContext, subject: str, text: str, choices: list[dict[str, Any]]) -> dict[str, Any]:
+    """Send a question as buttons; each label carries the offer id, as every offer's does.
+
+    A newer question supersedes every earlier open one of the same subject, so an older press (an
+    earlier "None of these") never settles it (the multi-press rule).
+    """
+    oid = secrets.token_hex(2)
+    for c in choices:
+        c["label"] = f"{c['label']} · {oid}"
+    offered_at = records.now_iso()
+    older = open_offers(ctx, subject)
+    rec = records.build("offer", id=oid, subject=subject, subjects=sorted({c["subject"] for c in choices}),
+                        choices=choices, offered_at=offered_at)
+    chat.send_buttons(ctx, text, [{"label": c["label"], "command": c["label"]} for c in choices])
+    # Recorded only once the owner can see it: an unsent question would be the newest for its items and
+    # shadow the presses on the one he has. A failed record write after the send leaves a question
+    # nobody reads, which is asked again; never the other way round.
+    write(ctx, f"offer:{ctx.spec_id}:{oid}", rec)
+    # Only a question the owner can see supersedes the older one: a failed send leaves that one open.
+    for old in older:
+        write(ctx, old["_key"], records.build("offer", **{**strip(old), "superseded_at": offered_at}), replace=old)
+    return {"offer": oid, "choices": choices, "offered_at": offered_at}
+
+
+def open_offers(ctx: RunContext, subject: str) -> list[dict[str, Any]]:
+    out = []
+    for e in memory.query(ctx, f"offer:{ctx.spec_id}:"):
+        data, _ = records.validated(e)
+        if data and data.get("subject") == subject and not data.get("superseded_at"):
+            out.append({**data, "_key": e["key"], "_updated_at": e.get("updatedAt")})
+    return out
+
+
+def pressed(ctx: RunContext, offer_id: str | None, subject: str) -> dict[str, dict[str, Any]]:
+    """The owner's presses on a question, as the chat holds them; memory's copy is never read.
+
+    Only the open offer of that subject is read: a superseded one is refused, never counted.
+    """
+    if not offer_id:
+        return {}
+    offer = read_offer(ctx, offer_id)
+    if offer.get("subject") != subject:
+        raise Refusal("OFFER_SUBJECT", f"offer {offer_id} is not a {subject} question")
+    if offer.get("superseded_at"):
+        newer = [o["id"] for o in open_offers(ctx, subject)]
+        raise Refusal("OFFER_SUPERSEDED", f"offer {offer_id} was superseded at {offer['superseded_at']}"
+                      + (f" by {', '.join(newer)}: read that one's answers" if newer else ""), open=newer)
+    return chat.first_presses(offer, chat.messages_after(ctx, offer["offered_at"], 1))["answers"]
+
+
+def scan_answers(ctx: RunContext, offer_id: str | None, subject: str) -> dict[str, dict[str, Any]]:
+    """The owner's answer for each upload or entry, from the newest question that listed it.
+
+    Every question of the subject is read, with or without `offer_id`: an answer is remembered by the
+    chat, so a later scan (another step's, or a run a dependency started, which asks nothing) reads it
+    and never puts the same upload to the owner again. `offer_id`, when given, must be the open question
+    of the subject (an older one is refused). A "None of these" answers only the items its own question
+    listed, never one it did not show (a recorded upload, or one the channel gained since); and an item
+    asked again is answered only by the newer question, so an older press never settles it.
+    """
+    if offer_id:
+        pressed(ctx, offer_id, subject)  # refuses a superseded or foreign offer
+    offers = sorted((o for o in subject_offers(ctx, subject)), key=lambda o: o["offered_at"])
+    newest: dict[str, dict[str, Any]] = {}
+    for o in offers:
+        for item in o.get("subjects") or []:
+            if item != "*":
+                newest[item] = o
+    out: dict[str, dict[str, Any]] = {}
+    for o in offers:
+        mine = [i for i, at in newest.items() if at["id"] == o["id"]]
+        if not mine:
+            continue
+        # A press still counts after a newer question was sent: that question lists other items, and an
+        # item both list is answered by the newer one only (above), so the cut would lose answers, not guard them.
+        live = {k: v for k, v in o.items() if k != "superseded_at"}
+        got = chat.first_presses(live, chat.messages_after(ctx, o["offered_at"], 1))["answers"]
+        for item in mine:
+            if item in got:
+                out[item] = {**got[item], "offer": o["id"]}
+            elif "*" in got and got["*"].get("action") == "none-of-these":
+                out[item] = {**got["*"], "offer": o["id"]}
+    return out
+
+
+def subject_offers(ctx: RunContext, subject: str) -> list[dict[str, Any]]:
+    out = []
+    for e in memory.query_all(ctx, f"offer:{ctx.spec_id}:"):
+        data, _ = records.validated(e)
+        if data and data.get("subject") == subject:
+            out.append(data)
+    return out
+
+
+def listed_items(ctx: RunContext, subject: str) -> set[str]:
+    return {i for o in subject_offers(ctx, subject) for i in o.get("subjects") or [] if i != "*"}
+
+
+def pending_items(ctx: RunContext, subject: str) -> dict[str, str]:
+    """Each item an open (not superseded) question lists, with that question's offer id."""
+    return {i: o["id"] for o in open_offers(ctx, subject) for i in o.get("subjects") or [] if i != "*"}
+
+
+def publish_argv(c: dict[str, Any], spec: str) -> list[str]:
+    fmt = {"full": "long", "short": "short"}.get(c["class"]) or ("long" if (c.get("duration_s") or 0) > 180 else "short")
+    return ["write", "publish", "--video-id", c["video_id"], "--published-at", c["published_at"], "--format", fmt,
+            "--title", c.get("title") or c["video_id"], "--release", spec, "--source", SCAN_SOURCE_YOUTUBE,
+            "--if-absent"]
+
+
+# Which parts of the scan each step reads (the recipe's step access); a step that finds another step's
+# scan reads again the part it holds and that scan did not give it.
+STEP_PARTS = {"Create text content": ("distrokid",), "Create cover images": ("youtube", "distrokid"),
+              "Create music story shorts": ("youtube", "distrokid"),
+              "Distribute video to YouTube": ("youtube", "distrokid"),
+              "Distribute single to DistroKid": ("distrokid",)}
+NEARBY_DAYS = 60  # unmatched public uploads this close to the release are put to the owner
+
+
+# Refusals of what the agent passed, not of the read: the agent corrects them and goes on in the same claim.
+INPUT_ERRORS = ("USAGE", "SCAN_NOT_CLAIMED", "OFFER_SUPERSEDED", "OFFER_SUBJECT", "OFFER_MISSING")
+
+
+def cmd_scan(a: argparse.Namespace) -> dict[str, Any]:
+    ctx = read_context()
+    ctx.need("spec_id", "process_id", "project_id", "chat_id")
+    try:
+        return {"begin": scan_begin, "end": scan_end, "youtube": scan_youtube, "distrokid": scan_distrokid}[a.part](ctx, a)
+    except Refusal as e:
+        # A read the tool refuses ends the scan: the step stops on it, and a claim left behind would lock
+        # the release (a claim never expires). A typo is not a stop, and a read without the claim has none.
+        if a.part in ("youtube", "distrokid") and not a.dry_run and e.code not in INPUT_ERRORS:
+            data, _ = scan_record(ctx)
+            claim = (data or {}).get("claim") or {}
+            if own_claim(ctx, claim) and not claim.get("ended"):
+                end_claim(ctx, f"{e.code}: {str(e)[:300]}")
+                e.extra["scan"] = "failed"
+        raise
+
+
+def parts_missing(ctx: RunContext) -> tuple[list[str], dict[str, str]]:
+    """The parts this step holds that the scan record lacks, or that were read before this run or under
+    another title; and the parts read in this run that wait for the owner's answers, with their question.
+
+    A part that waits for answers is not read again: a new read would send a new question, superseding
+    the one the owner may be pressing; the step reads the answers (`--answers <offer>`) instead.
+    """
+    data, _ = scan_record(ctx)
+    start = ts(ctx.started())
+    release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
+    missing, awaiting = [], {}
+    for part in STEP_PARTS.get(ctx.step_title or "", ("youtube", "distrokid")):
+        got = (data or {}).get(part) or {}
+        at = ts(got.get("as_of"))
+        fresh = at is not None and (start is None or at >= start)
+        question = (got.get("questions") if part == "youtube" else got.get("question")) or {}
+        if fresh and question.get("open") and question.get("offer"):
+            awaiting[part] = question["offer"]
+            continue
+        read = got.get("verified") if part == "youtube" else got.get("state") not in (None, "not verified")
+        if read:
+            read = got.get("title_tokens") == distrokid.tokens(release_title(ctx, release))
+        if not read or not fresh:
+            missing.append(part)
+    return missing, awaiting
+
+
+# A scan holds its claim for minutes: it reads two lists and writes two parts, and the owner's answers are
+# awaited after `scan end`, never inside the claim. A claim not renewed for this long is taken as abandoned
+# even when the platform cannot say that its step stopped (the review's stale claim: a claim never expires).
+LEASE_MINUTES = 30
+
+
+def claim_free(ctx: RunContext, claim: dict[str, Any], status: dict[str, Any]) -> str | None:
+    """Why another run's live claim no longer holds the scan, or None while it does.
+
+    The same chat is the same step, and this run is that step's live run, so the earlier run has ended (a
+    retry). Another step without an active run ended without `scan end` (a crash, a stop). A lapsed lease
+    is the last resort, for a step the platform still calls active.
+    """
+    if claim.get("chat_id") == ctx.chat_id:
+        return "retry"
+    if status.get("claimingTaskActive") is False:
+        return "ended"
+    at = ts(claim.get("renewed_at") or claim.get("claimed_at"))
+    if at is not None and (datetime.now(timezone.utc) - at).total_seconds() > LEASE_MINUTES * 60:
+        return "lease"
+    return None
+
+
+def intent_free(status: dict[str, Any]) -> str | None:
+    """Why a claimed intent that no record names (a next generation whose record write never happened) no
+    longer holds the scan, or None while it may: the same rules as `claim_free`, from the intent alone.
+
+    Its step has no active run; or that step's latest run ended after the intent was last changed, so the
+    run that claimed it is over even when the step runs again (a retry, this run); or it was not changed
+    for the lease. A claim whose step and times are unknown is waited on.
+    """
+    if status.get("claimingTaskActive") is False:
+        return "ended"
+    at, ended = ts(status.get("updatedAt")), ts(status.get("claimingTaskLastRunEndedAt"))
+    if at is not None and ended is not None and ended > at:
+        return "retry"
+    if at is not None and (datetime.now(timezone.utc) - at).total_seconds() > LEASE_MINUTES * 60:
+        return "lease"
+    return None
+
+
+def settle_stale(intent: str, why: str) -> None:
+    """Fail a claim whose scanner ended without ending it: a scan is a read, so nothing is lost by failing it.
+
+    The platform lets only the claiming step settle a claim its live run holds; a lapsed lease is taken over
+    without settling (the old scanner's writes are refused, as the record's claim is no longer its).
+    """
+    from release_media.proc import platform
+    if why == "lease":
+        return
+    reason = {"retry": "an earlier run of this step ended without ending its scan",
+              "ended": "the scanner's run ended without ending its scan"}[why]
+    try:
+        platform(["fail-intent", "--intent-key", intent, "--reason", reason])
+    except Refusal as e:
+        note(f"the stale claim {intent} was not failed ({e.code}); the next generation is claimed over it")
+
+
+def scan_begin(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
+    """Claim the scan of this release: one scanner at a time, a second one waits and reads the first's result.
+
+    A claim whose scanner ended without `scan end` is taken over (`claim_free`), so no stop, crash or retry
+    ever locks a release.
+    """
+    from release_media.proc import platform
+    deadline = time.monotonic() + a.wait
+    intent = None
+    skip = 0  # generations passed over: claimed by a live step that let its lease lapse
+    for _ in range(4):
+        data, entry = scan_record(ctx)
+        claim = (data or {}).get("claim") or {}
+        if own_claim(ctx, claim) and claim.get("intent") and not claim.get("ended"):
+            return {"scan": "claimed", "intent": claim["intent"], "generation": data.get("generation")}
+        got = None
+        if claim.get("intent") and not claim.get("ended"):
+            # Another scanner's claim on the record: wait on it while it lives, take it over once it does not.
+            intent = claim["intent"]
+            st = platform(["intent-status", "--intent-key", intent]) or {}
+            while st.get("status") == "claimed":
+                why = claim_free(ctx, claim, st)
+                if why:
+                    settle_stale(intent, why)
+                    break
+                if time.monotonic() >= deadline:
+                    raise Refusal("SCAN_IN_FLIGHT", f"another step is scanning this release ({intent}) and did not "
+                                  f"finish in {a.wait} s: read `cmr.py exposure` once it has, never scan it at the "
+                                  "same time")
+                time.sleep(a.poll)
+                st = platform(["intent-status", "--intent-key", intent]) or {}
+            else:
+                if st.get("status") == "committed":
+                    return done_by_another(ctx, intent)
+        gen = int((data or {}).get("generation") or 0) + 1 + skip
+        intent = f"scan:{ctx.spec_id}:{gen}"
+        got = platform(["claim-intent", "--intent-key", intent, "--subject", f"what is out of release {ctx.spec_id}"])
+        if (got or {}).get("outcome") == "fresh":
+            merged = {k: v for k, v in (data or {}).items() if k != "v"}
+            merged.update(generation=gen, claim={"intent": intent, **made_in(ctx), "claimed_at": records.now_iso()})
+            try:
+                write(ctx, f"publish-scan:{ctx.spec_id}", records.build("publish-scan", **merged),
+                      replace={"_updated_at": entry.get("updatedAt")} if entry else None)
+            except BaseException:
+                # A claim no record names would be waited on by every later scan: it is failed before the
+                # refusal goes up, so the next scan claims this generation again (review 4, H2).
+                try:
+                    platform(["fail-intent", "--intent-key", intent, "--reason",
+                              "the scan record could not be written after the claim"])
+                except Refusal as e:
+                    note(f"the claim {intent} was not failed ({e.code}); a later scan takes it over")
+                raise
+            return {"scan": "claimed", "intent": intent, "generation": gen}
+        # The next generation is another scanner's, claimed before it wrote the record: wait on it while it
+        # lives, by the same rules as a claim on the record, for its record write may never come.
+        # claim-intent's "exists" names the status, not whether the claimer still runs: intent-status does.
+        st = platform(["intent-status", "--intent-key", intent]) or {}
+        while st.get("status") == "claimed":
+            why = intent_free(st)
+            if why:
+                settle_stale(intent, why)
+                if why == "lease":
+                    skip += 1  # a live step's claim is left to it; the next generation is claimed over it
+                break
+            if time.monotonic() >= deadline:
+                raise Refusal("SCAN_IN_FLIGHT", f"another step is scanning this release ({intent}) and did not "
+                              f"finish in {a.wait} s: read `cmr.py exposure` once it has, never scan it at the "
+                              "same time")
+            time.sleep(a.poll)
+            st = platform(["intent-status", "--intent-key", intent]) or {}
+        else:
+            if st.get("status") == "committed":
+                return done_by_another(ctx, intent)
+        # A failed claim is claimed again as fresh.
+    raise Refusal("SCAN_IN_FLIGHT", f"the scan of this release could not be claimed ({intent})")
+
+
+def done_by_another(ctx: RunContext, intent: str) -> dict[str, Any]:
+    missing, awaiting = parts_missing(ctx)
+    nxt = []
+    if missing:
+        nxt.append(f"{', '.join(missing)} is missing, older than this run or read under another title: "
+                   "`cmr.py scan begin` again (the next generation) and read it")
+    if awaiting:
+        nxt.append("; ".join(f"{p} waits for the owner's answers to offer {o}: `cmr.py await --offer {o}`, "
+                             f"then `scan begin` and `scan {p} --answers {o}`" for p, o in awaiting.items()))
+    return {"scan": "done-by-another", "intent": intent, "exposure": exposure_now(ctx),
+            "parts_missing": missing, "awaiting_answers": awaiting, **({"next": "; ".join(nxt)} if nxt else {})}
+
+
+def end_claim(ctx: RunContext, failed: str | None) -> dict[str, Any]:
+    """Commit this run's claim, or fail it with the reason the scan stopped; ending it twice changes nothing."""
+    from release_media.proc import platform
+    data, entry = scan_record(ctx)
+    claim = (data or {}).get("claim") or {}
+    if not own_claim(ctx, claim):
+        scan_claim_holds(ctx, data)
+    if claim.get("ended"):
+        return {"scan": claim["ended"], "intent": claim["intent"]}
+    if failed:
+        platform(["fail-intent", "--intent-key", claim["intent"], "--reason", failed])
+    else:
+        platform(["commit-intent", "--intent-key", claim["intent"]])
+    ended = "failed" if failed else "committed"
+    merged = {k: v for k, v in data.items() if k != "v"}
+    merged["claim"] = {**claim, "ended": ended, "ended_at": records.now_iso(), **({"reason": failed} if failed else {})}
+    try:
+        write(ctx, f"publish-scan:{ctx.spec_id}", records.build("publish-scan", **merged),
+              replace={"_updated_at": entry.get("updatedAt")})
+    except memory.Conflict:
+        pass  # the platform's claim is settled; the record's note of it is only a convenience for the next reader
+    return {"scan": ended, "intent": claim["intent"]}
+
+
+def scan_end(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
+    out = end_claim(ctx, a.failed)
+    return {**out, "exposure": exposure_now(ctx)} if out["scan"] == "committed" else out
+
+
+def nearby_anchor(ctx: RunContext, release: dict[str, Any] | None) -> datetime:
+    """The day the owner's check of unmatched uploads is centred on: the release's own date when it has one."""
+    for value in ((release or {}).get("date"), (release or {}).get("held_at")):
+        if isinstance(value, str) and len(value) >= 10:
+            try:
+                return datetime.fromisoformat(value[:10]).replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
+    for role_name in SONG_ROLES:
+        data = (memory.get(ctx, records.asset_key(ctx.spec_id, role_name)) or {}).get("data") or {}
+        if ts(data.get("approved_at")):
+            return ts(data["approved_at"])
+    return datetime.now(timezone.utc)
+
+
+def classify_youtube(match: dict[str, Any], videos: list[dict[str, Any]], answers: dict[str, Any],
+                     anchor: datetime, spec: str) -> dict[str, Any]:
+    """The channel's part from a match and the owner's answers: pure, so the dry scan runs this same code.
+
+    `answers` holds one answer per upload, each from the newest question that listed it (`scan_answers`):
+    a "None of these" is there only for the uploads its question showed, and it drops each of them
+    (public, scheduled or private); an upload of unread status or a recorded one is never discarded by it.
+    """
+    public, scheduled, private, unknown, pending = [], [], [], [], []
+    for c in match.get("candidates") or []:
+        entry = {k: c.get(k) for k in ("video_id", "title", "published_at", "publish_at", "story", "duration_s")}
+        entry["format"] = {"full": "long", "short": "short"}.get(c.get("class")) or \
+            ("long" if (c.get("duration_s") or 0) > 180 else "short")
+        said = answers.get(c["video_id"], {}).get("action")
+        if said == "not-song":
+            continue
+        # "None of these" answers every upload its question listed, public, scheduled or private alike;
+        # only the owner's press removes one, and a recorded upload is never in a question.
+        if said == "none-of-these" and not c.get("recorded") and c.get("status") in ("public", "scheduled",
+                                                                                     "private", "unlisted"):
+            continue
+        if c.get("status") not in ("public", "scheduled", "private", "unlisted"):
+            unknown.append(entry)  # status not read: neither out nor not out
+        elif c.get("status") == "scheduled" and (c.get("recorded") or said == "is-song" or c.get("class") != "ask"):
+            scheduled.append(entry)
+        elif c.get("status") in ("private", "unlisted"):
+            private.append({**entry, "status": c.get("status")})
+        elif c.get("recorded") and not c.get("owned_by_unattributed"):
+            public.append(entry)
+        elif said == "is-song":
+            public.append({**entry, "_write": c})
+        else:
+            pending.append(c)
+    # A full video is written without asking only when it is the one public full video in total,
+    # recorded ones included, and the owner has not said "None of these" to any: a second one (a lyric
+    # video, a re-upload) is the owner's to place.
+    fulls = [c for c in match.get("candidates") or [] if c.get("class") == "full" and c.get("status") == "public"
+             and answers.get(c["video_id"], {}).get("action") != "not-song"]
+    lone = [c for c in pending if c.get("class") == "full" and not c.get("owned_by_unattributed")]
+    none_said = any(answers.get(c["video_id"], {}).get("action") == "none-of-these"
+                    for c in match.get("candidates") or [])
+    if len(fulls) == 1 and len(lone) == 1 and not none_said:
+        c = lone[0]
+        public.append({**{k: c.get(k) for k in ("video_id", "title", "published_at", "story", "duration_s")},
+                       "format": "long", "_write": c})
+        pending.remove(c)
+    questions = pending
+    writes = [publish_argv(p.pop("_write"), spec) for p in public if "_write" in p]
+    seen = {c["video_id"] for c in match.get("candidates") or []} | {e["video_id"] for e in match.get("excluded") or []}
+    nearby = []
+    for v in videos:
+        at = ts(v.get("published_at"))
+        if v.get("video_id") in seen or v.get("privacy") != "public" or at is None:
+            continue
+        if abs((at - anchor).days) <= NEARBY_DAYS:
+            nearby.append({k: v.get(k) for k in ("video_id", "title", "published_at", "duration_s")})
+    return {"public": public, "scheduled": scheduled, "private": private, "unknown": unknown,
+            "questions": questions, "writes": writes, "nearby_unmatched": nearby}
+
+
+def same_title_releases(releases: list[dict[str, Any]], spec: str, title: str) -> list[dict[str, Any]]:
+    """Other releases whose title is this song's: their videos and entries look like this one's (pure)."""
+    want = distrokid.tokens(title)
+    return [r for r in releases if r.get("spec") and r.get("spec") != spec and distrokid.tokens(r.get("title") or "") == want]
+
+
+def ask_same_title(match: dict[str, Any], others: list[dict[str, Any]]) -> dict[str, Any]:
+    """With another release of the same title, no unrecorded upload is this release's without the owner (pure)."""
+    if not others:
+        return match
+    names = ", ".join(f"{o['spec']} ({o.get('date')})" for o in others)
+    cands = [c if c.get("recorded") else {**c, "class": "ask", "same_title_release": names}
+             for c in match.get("candidates") or []]
+    return {**match, "candidates": cands}
+
+
+# The kinds that give a video to a release or a mix (youtube-records' OWNING_KINDS): the matcher excludes
+# what they give to others, so it is handed all of them, this recipe's and the Mix recipe's. Of this
+# recipe's claims only an upload's names a video (its commit result); the scan's, notify's and the
+# submit's never do, and the platform keeps every claim for good, so reading them all would reach the
+# read's limit on this recipe's own scans and stop every release.
+OWNING_PREFIXES = ("publish:", "release:", "mix:", "claim:upload:", "youtube:")
+MIX_RECIPE = "Create Music Release Mix"
+MATCHER = ("youtube-records", "scripts", "records.py")
+
+
+def matcher_records(ctx: RunContext) -> list[dict[str, Any]]:
+    """Every record that can own a video: this recipe's, whole, and the Mix recipe's, whole (N-H2)."""
+    own = [{"key": e["key"], "data": e.get("data")} for prefix in OWNING_PREFIXES
+           for e in memory.query_all(ctx, prefix)]
+    mix = next((r for r in ctx.reads if r[0] == MIX_RECIPE), None)
+    if mix is None:
+        raise Refusal("MIX_READ_MISSING", f"the briefing names no read of \"{MIX_RECIPE}\": the recipe declares it "
+                      "(`ai-integration declare-read`), so its videos are excluded from this release's; nothing is "
+                      "matched without them")
+    _, mix_id, stated = mix
+    rows = memory.query_all(ctx, "", template_id=mix_id)
+    if len(rows) < stated:
+        raise Refusal("RECORDS_CUT", f"the platform states {stated} records of \"{MIX_RECIPE}\" in this project and "
+                      f"{len(rows)} were read: the read is not whole, so nothing is matched")
+    return own + [{"key": e["key"], "data": e.get("data")} for e in rows]
+
+
+def run_matcher(records_py: str, argv: list[str]) -> dict[str, Any]:
+    import subprocess
+    p = subprocess.run([sys.executable, records_py, "match-uploads", *argv], capture_output=True, text=True,
+                       timeout=300)
+    try:
+        doc = json.loads(p.stdout)
+    except json.JSONDecodeError:
+        doc = None
+    if p.returncode != 0 or not isinstance(doc, dict) or doc.get("ok") is not True:
+        raise Refusal("MATCH_FAILED", f"youtube-records match-uploads failed (exit {p.returncode}): "
+                      f"{(p.stdout or p.stderr).strip()[:400]}")
+    return doc
+
+
+def check_uploads(uploads: dict[str, Any], mine: str | None, channel: str) -> None:
+    """The channel's list is the profile's channel and whole, or nothing is read from it (pure: the dry scan too)."""
+    if mine != channel or uploads.get("channel_id") != channel:
+        raise Refusal("CHANNEL_MISMATCH", f"the token reads channel {mine or uploads.get('channel_id')}, not the "
+                      f"profile's {channel}: nothing is recorded")
+    items = uploads.get("items") or []
+    videos = uploads.get("videos") if isinstance(uploads.get("videos"), list) else []
+    # The list's own word on whether it is whole, never a flag's default: a list cut by --max or --since,
+    # or one that does not say, cannot prove that nothing else is on the channel.
+    if uploads.get("truncated") is not False:
+        raise Refusal("UPLOADS_TRUNCATED", f"the uploads list ({len(items)} items) does not say it is the whole "
+                      "channel (truncated: " + json.dumps(uploads.get("truncated")) + "): list it again with "
+                      "`data_api.py uploads --max 5000 --with-stats` and no --since")
+    if {v.get("video_id") for v in videos} != {i.get("video_id") for i in items}:
+        raise Refusal("UPLOADS_TRUNCATED", f"the uploads list has {len(items)} items and {len(videos)} rows with "
+                      "their status: every upload needs its row (`--with-stats`)")
+
+
+def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
+    """The channel's part: which uploads are this release's, public, scheduled or private (read-only).
+
+    The match is made here, by youtube-records' own matcher, from the channel's list and every record that
+    owns a video; the title, the song's length and the records are the tool's, never the agent's.
+    """
+    for flag in ("profile_template_id", "channels_file", "uploads_file", "records_py"):
+        if not getattr(a, flag):
+            raise Refusal("USAGE", f"scan youtube needs --{flag.replace('_', '-')}")
+    matcher = Path(a.records_py).resolve()
+    if matcher.parts[-3:] != MATCHER or not matcher.is_file():
+        raise Refusal("USAGE", f"--records-py must be youtube-records' {'/'.join(MATCHER)}, not {a.records_py}")
+    if not a.dry_run:
+        scan_claim_holds(ctx, scan_record(ctx)[0])
+    channel = channel_profile(ctx, a.profile_template_id)["channel_id"]
+    mine = (read_json_file(a.channels_file, "--channels-file").get("channels") or [{}])[0].get("channel_id")
+    uploads = read_json_file(a.uploads_file, "--uploads-file")
+    check_uploads(uploads, mine, channel)
+    items = uploads.get("items") or []
+    videos = uploads.get("videos") or []
+    release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
+    title = release_title(ctx, release)
+    seconds = audio_seconds(ctx)
+    if seconds is None:
+        raise Refusal("AUDIO_LENGTH_MISSING", "the song's own length is unknown (no audio record and no audio file of "
+                      f"{AUDIO_STEP}): nothing is matched without it")
+    recs = matcher_records(ctx)
+    records_file = scratch("match-records.json")
+    records_file.write_text(json.dumps(recs, ensure_ascii=False), encoding="utf-8")
+    match = run_matcher(str(matcher), ["--title", title, "--audio-seconds", str(seconds), "--uploads-file",
+                                       a.uploads_file, "--records-file", str(records_file), "--release", ctx.spec_id,
+                                       "--performer", config_value("MUSIC_PERFORMER_NAME")])
+    releases = [e["data"] for e in recs if e["key"].startswith("release:") and isinstance(e.get("data"), dict)]
+    match = ask_same_title(match, same_title_releases(releases, ctx.spec_id, title))
+    data, _ = scan_record(ctx)
+    old_offer = (((data or {}).get("youtube") or {}).get("questions") or {}).get("offer")
+    answers = scan_answers(ctx, a.answers or None, "scan:youtube")
+    got = classify_youtube(match, videos, answers, nearby_anchor(ctx, release), ctx.spec_id)
+    public, scheduled, private, unknown, questions, writes, nearby = (
+        got[k] for k in ("public", "scheduled", "private", "unknown", "questions", "writes", "nearby_unmatched"))
+    out: dict[str, Any] = {}
+    asked = None
+    # A question is sent only when something no question lists must be asked: an upload an open question
+    # lists waits for its press (review 4, L2). When one is sent, it lists every upload still open, the
+    # pending ones too: it supersedes the older question, whose uploads would otherwise be pending
+    # nowhere and asked anew by the next scan, superseding it in turn (review 5, R5-1).
+    pending = pending_items(ctx, "scan:youtube")
+    new = [c for c in questions if c["video_id"] not in
+           (listed_items(ctx, "scan:youtube") if a.answers else pending)]
+    to_ask = questions if new else []
+    waiting_on = next((pending[c["video_id"]] for c in questions if c["video_id"] in pending), None)
+    if to_ask and not a.dry_run and ctx.started_by == "person":
+        # A scanner whose claim was taken over while it read asks nothing: its question would supersede
+        # the new scanner's (review 4, L1).
+        scan_claim_holds(ctx, scan_record(ctx)[0])
+        choices = []
+        for c in to_ask:
+            name = f"{c.get('title')} ({c['video_id']}, {round(c.get('duration_s') or 0)} s)"
+            choices += [{"label": f"{name} is {title}", "action": "is-song", "subject": c["video_id"]},
+                        {"label": f"{name} is not {title}", "action": "not-song", "subject": c["video_id"]}]
+        choices.append({"label": f"None of these is {title}", "action": "none-of-these", "subject": "*"})
+        text = (f"{title}: these uploads of the channel could be this song, and the tool does not guess which. "
+                "Press one button per video, or None of these.")
+        if any(c.get("same_title_release") for c in to_ask):
+            text += f" Another release is also called {title}: " + to_ask[0].get("same_title_release", "") + "."
+        asked = offer_questions(ctx, "scan:youtube", text, choices)
+        out.update(asked)
+    part = {"verified": not questions and not unknown, "as_of": records.now_iso(), "channel_id": channel,
+            "title_tokens": distrokid.tokens(title),
+            "uploads_read": len(items), "public": public, "scheduled": scheduled, "private": private,
+            "unknown": unknown, "nearby_unmatched": nearby,
+            "excluded": match.get("excluded") or [], "read_in": made_in(ctx),
+            "questions": {"offer": (asked or {}).get("offer") or a.answers or waiting_on or old_offer,
+                          "open": [c["video_id"] for c in questions]} if questions else None}
+    part = {k: v for k, v in part.items() if v is not None}
+    if a.dry_run:
+        return {"dry_run": True, "youtube": part, "publish_writes": writes, "questions": part.get("questions")}
+    write_part(ctx, "youtube", part)
+    return {**out, "youtube": part, "publish_writes": writes,
+            "next": "run each publish_writes entry with youtube-records' records.py" if writes else None}
+
+
+LOGIN_AGAIN_HOURS = 12  # one sign-in request to the owner per account per half day, across every release
+SESSION_REQUEST_KEY = f"session-request:{SESSION_KEY}"
+
+
+def ask_session(ctx: RunContext) -> list[str]:
+    """Ask for the distributor's session again: the worker signs in itself, or the owner is asked to,
+    unless he was asked for this account within the last hours (one record for the account, so neither a
+    retried step nor the next release asks him again).
+
+    The record is written before the request, on the version read: of two steps asking at the same moment,
+    only the one whose write lands sends it.
+    """
+    from release_media.proc import platform
+    try:
+        platform(["ensure-session", "--key", SESSION_KEY])
+        return ["ensure-session"]
+    except Refusal:
+        entry = memory.get(ctx, SESSION_REQUEST_KEY)
+        data, _ = records.validated(entry) if entry else (None, None)
+        last = ts((data or {}).get("requested_at"))
+        if last is not None and (datetime.now(timezone.utc) - last).total_seconds() < LOGIN_AGAIN_HOURS * 3600:
+            return ["ensure-session", "held-back"]
+        try:
+            write(ctx, SESSION_REQUEST_KEY, records.build("session-request", requested_at=records.now_iso(),
+                                                          domain=DISTRIBUTOR_DOMAIN),
+                  replace={"_updated_at": entry.get("updatedAt")} if entry else None)
+        except memory.Conflict:
+            return ["ensure-session", "held-back"]  # another step asked at the same moment: its request stands
+        platform(["request-browser-login", "--domain", DISTRIBUTOR_DOMAIN, "--key", SESSION_KEY])
+        return ["ensure-session", "request-browser-login"]
+
+
+def not_verified(ctx: RunContext, a: argparse.Namespace, reason: str, title_tokens: list[str], *,
+                 session: bool) -> Refusal:
+    """Record "not verified"; ask for the session only when the page was signed out.
+
+    A list that is not whole, an error page, a release page of another album or wording not yet confirmed
+    is no sign-in problem: a request then would not fix it, and would use up the account's one request of
+    the half day.
+    """
+    asked: list[str] = []
+    if not a.dry_run:
+        # A scanner whose claim was taken over asks for no sign-in: the record write below would be refused
+        # anyway, and the account's one request of the half day would be spent (review 4, L1).
+        scan_claim_holds(ctx, scan_record(ctx)[0])
+        if session:
+            asked = ask_session(ctx)
+        write_part(ctx, "distrokid", {"state": "not verified", "reason": reason, "as_of": records.now_iso(),
+                                      "read_in": made_in(ctx), "title_tokens": title_tokens})
+    if "request-browser-login" in asked:
+        said = "; the owner was asked to sign in again, and the step stops"
+    elif "held-back" in asked:
+        said = (f"; the owner was asked to sign in within the last {LOGIN_AGAIN_HOURS} hours, so he is not asked "
+                "again, and the step stops")
+    elif asked:
+        said = "; the worker was asked for the session again, and the step stops"
+    else:
+        said = "; the step stops"
+    return Refusal("DISTROKID_NOT_VERIFIED", f"the distributor was not read: {reason}. Not verified is never "
+                   "\"not listed\"" + said, asked=asked)
+
+
+def held_elsewhere(found: dict[str, Any], releases: list[dict[str, Any]], spec: str, title: str) -> dict[str, Any]:
+    """An entry another release holds, or any entry when another release has this title, is asked (pure).
+
+    Two songs of one title, or one album recorded for another release, look like this song's entry; the
+    owner tells them apart, shown each release's date.
+    """
+    if found["result"] == "absent":
+        return found
+    others = [r for r in releases if r.get("spec") and r.get("spec") != spec]
+    holder = {str(r.get("albumuuid")).lower(): r for r in others if r.get("albumuuid")}
+    twins = same_title_releases(others, spec, title)
+    cands = []
+    for r in found["candidates"] or ([found["entry"]] if found.get("entry") else []):
+        h = holder.get(r["albumuuid"].lower())
+        cands.append({**r, **({"held_by": {"spec": h["spec"], "date": h.get("date")}} if h else {})})
+    reasons = list(found.get("reasons") or [])
+    if any("held_by" in c for c in cands):
+        reasons.append("an entry is recorded for another release already")
+    if twins:
+        reasons.append("another release is also called this: " + ", ".join(f"{t['spec']} ({t.get('date')})"
+                                                                           for t in twins))
+    if found["result"] == "listed" and not reasons:
+        return found
+    return {"result": "ask", "entry": None, "candidates": cands, "reasons": reasons}
+
+
+def held_note(r: dict[str, Any]) -> str:
+    h = r.get("held_by")
+    return f", recorded for the release of {h.get('date')}" if h else ""
+
+
+def scan_distrokid(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
+    """The distributor's part: My Music, and the matching release's page (navigation only)."""
+    if not a.list_file:
+        raise Refusal("USAGE", "scan distrokid needs --list-file (every My Music page read, in order)")
+    if not a.dry_run:
+        scan_claim_holds(ctx, scan_record(ctx)[0])
+    artist = config_value("MUSIC_PERFORMER_NAME")
+    release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
+    title = release_title(ctx, release)
+    title_tokens = distrokid.tokens(title)
+    pages = [read_json_file(f, "--list-file") for f in a.list_file]
+    listing = distrokid.read_list(pages, artist)
+    signed_out = any(distrokid.signed_out(p) for p in pages)
+    if not listing["readable"]:
+        raise not_verified(ctx, a, listing["reason"], title_tokens, session=signed_out)
+    found = distrokid.match(title, artist, listing["rows"])
+    found = held_elsewhere(found, [e["data"] for e in memory.query_all(ctx, "release:") if isinstance(e.get("data"), dict)],
+                           ctx.spec_id, title)
+    # Only "absent" needs the whole list: a lone clean entry of the song is its listing whatever the rest of
+    # the list holds, and its own release page confirms it below. Anything else on a list not proven
+    # whole (no entry, several, one held elsewhere) proves nothing.
+    if not listing["verified"] and found["result"] != "listed":
+        raise not_verified(ctx, a, listing["reason"], title_tokens, session=False)
+    answers = scan_answers(ctx, a.answers or None, "scan:distrokid")
+    if found["result"] == "ask":
+        chosen = [r for r in found["candidates"] if answers.get(r["albumuuid"], {}).get("action") == "is-entry"]
+        # "None of these" settles the entries its question listed, and only when no other is a candidate now.
+        unanswered = [r for r in found["candidates"] if answers.get(r["albumuuid"], {}).get("action") != "none-of-these"]
+        if len(chosen) == 1:
+            found = {"result": "listed", "entry": chosen[0], "candidates": found["candidates"], "reasons": []}
+        elif not unanswered and found["candidates"]:
+            found = {"result": "absent", "entry": None, "candidates": found["candidates"], "reasons": []}
+        else:
+            found = {**found, "unanswered": unanswered}
+    base = {"as_of": records.now_iso(), "read_in": made_in(ctx), "rows_read": len(listing["rows"]),
+            "title_tokens": title_tokens, "list_whole": listing["verified"],
+            **({"stated": listing["stated"]} if listing["stated"] is not None else {})}
+    if found["result"] == "absent":
+        part = {"state": "absent", **base}
+    elif found["result"] == "ask":
+        asked = None
+        pending = pending_items(ctx, "scan:distrokid")
+        listed = listed_items(ctx, "scan:distrokid") if a.answers else set(pending)
+        still_open = found.get("unanswered", found["candidates"])
+        # As for the channel: a new entry is asked together with every entry still open (review 5, R5-1).
+        to_ask = still_open if any(r["albumuuid"] not in listed for r in still_open) else []
+        waiting_on = next((pending[r["albumuuid"]] for r in found.get("unanswered", found["candidates"])
+                           if r["albumuuid"] in pending), None)
+        if to_ask and not a.dry_run and ctx.started_by == "person":
+            scan_claim_holds(ctx, scan_record(ctx)[0])  # as for the channel's questions (review 4, L1)
+            choices = [{"label": f"{r['title']} ({r['albumuuid'][:8]}){held_note(r)} is {title}", "action": "is-entry",
+                        "subject": r["albumuuid"]} for r in to_ask]
+            choices.append({"label": f"None of these is {title}", "action": "none-of-these", "subject": "*"})
+            text = (f"{title}: these entries on the distributor could be this song ({'; '.join(found['reasons'])}). "
+                    "Which one is it?")
+            asked = offer_questions(ctx, "scan:distrokid", text, choices)
+        part = {"state": "not verified", "reason": "the owner is asked which entry is the song: "
+                + "; ".join(found["reasons"]), **base,
+                "question": {"offer": (asked or {}).get("offer") or a.answers or waiting_on,
+                             "open": [r["albumuuid"] for r in found.get("unanswered", found["candidates"])]}}
+        part["question"] = {k: v for k, v in part["question"].items() if v}
+        if a.dry_run:
+            return {"dry_run": True, "distrokid": part}
+        write_part(ctx, "distrokid", part)
+        return {"distrokid": part, **(asked or {})}
+    else:
+        entry = found["entry"]
+        if not a.release_file:
+            return {"next": "release-page", "albumuuid": entry["albumuuid"],
+                    "url": f"https://{DISTRIBUTOR_DOMAIN}/dashboard/album/?albumuuid={entry['albumuuid']}"}
+        page = read_json_file(a.release_file, "--release-file")
+        today = datetime.now(timezone.utc).date().isoformat()
+        rel = distrokid.read_release(page, artist, today)
+        if not rel["verified"]:
+            raise not_verified(ctx, a, rel["reason"], title_tokens, session=distrokid.signed_out(page))
+        if (rel.get("albumuuid") or "").lower() != entry["albumuuid"].lower():
+            raise Refusal("DISTROKID_PAGE", f"the release page read is album {rel.get('albumuuid')}, not the entry's "
+                          f"{entry['albumuuid']}")
+        evidence = scratch("distrokid-evidence.txt")
+        evidence.write_text(f"My Music, the entry of {title}:\n{entry['text']}\n\nIts release page "
+                            f"({page.get('url')}):\n{page.get('text')}\n", encoding="utf-8")
+        part = {**base, **{k: v for k, v in rel.items() if k not in ("verified", "reason") and v is not None},
+                "entry_title": entry["title"], "title": title, "evidence_file": str(evidence)}
+        if not a.dry_run:
+            part["evidence_s3_key"] = storage.upload(evidence, name="distrokid-evidence.txt")
+    if a.dry_run:
+        return {"dry_run": True, "distrokid": part,
+                "release_write": release_change(ctx, part, release, publish_time=None).get("argv")}
+    write_part(ctx, "distrokid", part)
+    change = release_change(ctx, part, release)
+    return {"distrokid": part, **change, "release_write": change.get("argv")}
+
+
+def release_change(ctx: RunContext, dk: dict[str, Any], release: dict[str, Any] | None,
+                   publish_time: str | None | bool = True) -> dict[str, Any]:
+    """What `release:<Spec id>` needs from the distributor's read, as youtube-records' records.py arguments.
+
+    The release kind is youtube-records' (rule 17), so its writer writes it; this says exactly what. The
+    distributor's date wins over a held or a committed one, and the earlier date goes to `moves`.
+    `publish_time`: True reads YOUTUBE_PUBLISH_TIME; a string is used as it is; None leaves a placeholder
+    (a dry scan shows the arguments without reading settings).
+    """
+    return release_argv(ctx.spec_id, dk, release,
+                        config_value("YOUTUBE_PUBLISH_TIME") if publish_time is True else publish_time)
+
+
+def release_argv(spec: str, dk: dict[str, Any], release: dict[str, Any] | None,
+                 publish_time: str | None) -> dict[str, Any]:
+    state = dk.get("state")
+    if not exposure._listed(state):
+        return {"action": "keep" if release else "propose"}
+    if dk.get("list_whole") is False:
+        # Listed on a list not proven whole: out, but another entry of the song further down could carry
+        # another date, so none is written from this one (review 4, L3).
+        return {"action": "keep" if release else "wait",
+                "note": "listed on a list not proven whole: the date is taken once the whole list is read"}
+    if not dk.get("release_date"):
+        raise Refusal("DISTROKID_PAGE", "the distributor lists the song but its release date was not read")
+    no_pitch = state in distrokid.NO_PITCH
+    submitted = f"{dk['upload_date']}T00:00:00Z" if dk.get("upload_date") else None
+    if release is None:
+        argv = ["write", "release", "--spec", spec, "--date", dk["release_date"],
+                "--time", publish_time or "<YOUTUBE_PUBLISH_TIME>", "--title", dk.get("title") or dk.get("entry_title") or "",
+                "--pitch-ok", "false", "--status", "committed", "--held-at", records.now_iso(),
+                "--source", SCAN_SOURCE_DISTROKID, "--distributor-state", state, "--albumuuid", dk["albumuuid"],
+                "--note", f"from the distributor, albumuuid {dk['albumuuid']}"]
+        if submitted:
+            argv += ["--submitted-at", submitted]
+        if dk.get("store_release"):
+            argv += ["--store-release", dk["store_release"]]
+        return {"action": "write", "argv": argv + ["--if-absent"]}
+    sets, unsets, appends = [], [], []
+    moved = None
+    note = None
+    if release.get("date") != dk["release_date"]:
+        sets.append(f"date={dk['release_date']}")
+        moved = {"from": release.get("date"), "to": dk["release_date"]}
+        appends.append("moves=" + json.dumps({**moved, "at": records.now_iso()}))
+    if release.get("status") != "committed":
+        sets.append("status=committed")
+        if release.get("status") == "dropped":
+            # The platform wins, and the owner hears it: he dropped it, and the distributor still lists it.
+            note = (f"the owner dropped this release, and the distributor still lists it ({state}): it is "
+                    "recorded committed with the distributor's date; remove it on the distributor by hand if it "
+                    "must not come out")
+            sets.append("note=" + note)
+    for field, value in (("distributor_state", state), ("albumuuid", dk.get("albumuuid"))):
+        if value and release.get(field) != value:
+            sets.append(f"{field}={value}")
+    if submitted and not release.get("submitted_at"):
+        sets.append(f"submitted_at={submitted}")
+    if no_pitch:
+        if release.get("pitch_ok") not in (False, "false"):
+            sets.append("pitch_ok=false")
+        unsets += [f for f in ("pitch", "pitch_ok_at") if f in release]
+    if not sets and not unsets and not appends:
+        return {"action": "keep"}
+    argv = ["update", "--key", f"release:{spec}"]
+    for s in sets:
+        argv += ["--set", s]
+    for u in unsets:
+        argv += ["--unset", u]
+    for x in appends:
+        argv += ["--append", x]
+    return {"action": "update", "argv": argv, **({"date_changed": moved} if moved else {}),
+            **({"note": note} if note else {})}
+
+
+def cmd_ensure_release(a: argparse.Namespace) -> dict[str, Any]:
+    """The first line of "Ensure the release": the distributor's date wins, and nothing is proposed unread.
+
+    A date is proposed only on a read of the distributor made in this run, under this release's title:
+    a read from an earlier run, or one matched under a working title since changed, is no read.
+    """
+    ctx = read_context()
+    ctx.need("spec_id", "process_id", "project_id")
+    scan, _ = scan_record(ctx)
+    dk = (scan or {}).get("distrokid") or {}
+    release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
+    if dk.get("state") in (None, "not verified"):
+        raise Refusal("DISTROKID_NOT_VERIFIED", "the distributor has not been read for this release"
+                      + (f" ({dk.get('reason')})" if dk.get("reason") else "") + ": read it in this step, which holds "
+                      f"{SESSION_KEY} (`cmr.py scan distrokid`); no date is proposed while it is unread")
+    title = release_title(ctx, release)
+    if not isinstance(dk.get("title_tokens"), list) or dk["title_tokens"] != distrokid.tokens(title):
+        raise Refusal("DISTROKID_NOT_VERIFIED", f"the distributor was read for {dk.get('title_tokens')}, not for this "
+                      f"release's title {title!r}: read it again under the release's title")
+    start = ts(ctx.started())
+    stale = start is not None and (ts(dk.get("as_of")) is None or ts(dk["as_of"]) < start)
+    if stale and not exposure._listed(dk.get("state")):
+        raise Refusal("DISTROKID_NOT_VERIFIED", f"the distributor's \"{dk.get('state')}\" is from {dk.get('as_of')}, "
+                      "before this run: read it again in this run before a date is proposed")
+    change = release_change(ctx, dk, release)
+    if change["action"] == "wait":
+        raise Refusal("DISTROKID_LIST_PARTIAL", "the song is listed on the distributor, but on a list not proven "
+                      "whole: no date is written or proposed until the whole list is read")
+    return change
+
+
+def cmd_distrokid_page(a: argparse.Namespace) -> dict[str, Any]:
+    pages = [read_json_file(f, "--file") for f in a.file]
+    if a.kind == "list":
+        return distrokid.read_list(pages, a.artist)
+    return distrokid.read_release(pages[0], a.artist, a.today or datetime.now(timezone.utc).date().isoformat())
+
+
+def cmd_match_distrokid(a: argparse.Namespace) -> dict[str, Any]:
+    listing = distrokid.read_list([read_json_file(f, "--list-file") for f in a.list_file], a.artist)
+    if not listing["verified"]:
+        return {"result": "not verified", "reason": listing["reason"]}
+    return distrokid.match(a.title, a.artist, listing["rows"])
+
+
+# ── covers made before the records: adoption and the owner's choice (D1) ──────────────────────────
+
+CHAIN = ("cover-1x1-clean", "cover-16x9", "cover-9x16", "cover-9x16-preview")
+CHAIN_STAGE = {"cover-1x1-clean": "select-1x1", "cover-16x9": "16x9", "cover-9x16": "9x16",
+               "cover-9x16-preview": "preview"}
+# Renders and references one link of the chain costs: the square is chosen from two candidates; every
+# link below is made from the approved one above it.
+CHAIN_COST = {"cover-1x1-clean": (2, 0), "cover-16x9": (1, 1), "cover-9x16": (1, 1), "cover-9x16-preview": (1, 1)}
+COVER_NAMES = {"cover-1x1-clean": "the clean square", "cover-1x1-text": "the square with text",
+               "cover-16x9": "the 16:9 cover", "cover-9x16": "the 9:16 cover", "cover-9x16-preview": "the preview"}
+# Real-ESRGAN x4plus on the box's GPU: 4.25 s for one pass over 720×720 (engines.py), by pixels.
+ENGINE_SECONDS_720 = 4.25
+ACTIVE_RUN = ("pending", "queued", "running", "in_progress", "claimed", "waiting", "started")
+
+
+def check_role(rl: Role, m: dict[str, Any]) -> list[str]:
+    """Why a file does not pass its role: its floor and its shape. New files and adopted ones alike."""
+    fails = floor_failures(rl, m)
+    shape = rl.target or rl.floor
+    if shape and m.get("width") and m.get("height") and ratio_off((m["width"], m["height"]), shape) > RATIO_TOLERANCE:
+        fails.append(f"{m['width']}×{m['height']} is not the shape of {rl.name} ({shape[0]}:{shape[1]})")
+    return fails
+
+
+def step_instances(ctx: RunContext, step: str) -> dict[str, Any]:
+    from release_media.proc import platform
+    data = platform(["list-step-artifacts", "--spec-template-id", ctx.process_id, "--project-id", ctx.project_id,
+                     "--step-name", step, "--limit", "100"])
+    return data if isinstance(data, dict) else {"instances": []}
+
+
+def cover_run(ctx: RunContext) -> dict[str, Any] | None:
+    """This release's latest passed cover run, or None for a release whose covers were never made."""
+    data = step_instances(ctx, COVER_STEP)
+    mine = [i for i in data.get("instances") or [] if i.get("specId") == ctx.spec_id]
+    found, returned = data.get("instancesFound"), data.get("instancesReturned")
+    if not mine and isinstance(found, int) and isinstance(returned, int) and found > returned:
+        raise Refusal("ADOPT_SCAN_INCOMPLETE", f"the cover step has {found} instances and {returned} were read; this "
+                      "release is not among them, so its old covers cannot be told from none")
+    inst = next((i for i in mine if i.get("run")), None)
+    if inst is None or not any(a.get("s3Key") for a in inst.get("artifacts") or []):
+        return None
+    latest = inst.get("latestRun") or {}
+    if latest.get("id") and latest["id"] != inst["run"].get("id") and latest.get("status") in ACTIVE_RUN \
+            and inst.get("chatId") != ctx.chat_id:
+        raise Refusal("COVER_RUN_ACTIVE", f"a newer run of {COVER_STEP} ({latest['id']}) is still {latest['status']}: "
+                      "its covers may replace these; adopt after it ends")
+    return inst
+
+
+def legacy_model(ctx: RunContext) -> str | None:
+    for prefix in (f"covers:{ctx.spec_id}", f"cover:{ctx.spec_id}"):
+        for e in memory.query(ctx, prefix):
+            model = (e.get("data") or {}).get("model") if isinstance(e.get("data"), dict) else None
+            if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9._/-]{2,80}", model):
+                return model
+    return None
+
+
+def setting_model(ctx: RunContext) -> tuple[str | None, str | None]:
+    """(model, setting text) today's image setting resolves to; (None, text) when it cannot be resolved here."""
+    try:
+        text = policy.current_text("image")[1]
+    except Refusal:
+        return None, None
+    try:
+        return resolve_policy(ctx, "image").model, text
+    except Refusal:
+        return None, text
+
+
+def legacy_view(ctx: RunContext) -> dict[str, Any] | None:
+    """Every old cover of this release, measured and classed; None when there are none."""
+    inst = cover_run(ctx)
+    if inst is None:
+        return None
+    need_pillow()
+    roles_found, unresolved = covers.resolve_cover_files([a for a in inst.get("artifacts") or [] if a.get("s3Key")])
+    model = legacy_model(ctx)
+    run = inst["run"]
+    entries: dict[str, dict[str, Any]] = {}
+    report = [{"role": None, "filename": f.get("filename"), "status": "unresolved", "reason": why,
+               "run_id": run.get("id")} for f, why in unresolved]
+    for role_name, art in roles_found.items():
+        rl = ROLES[role_name]
+        path = storage.download(art["s3Key"], scratch(Path(art.get("filename") or role_name).name))
+        m = measured_record(path, "image")
+        fails = check_role(rl, m)
+        if isinstance(art.get("size"), int) and art["size"] != m["bytes"]:
+            fails = [f"its size {m['bytes']} is not the platform's {art['size']}"] + fails
+        entries[role_name] = {"role": role_name, "filename": art.get("filename"), "s3_key": art["s3Key"],
+                              "run_id": run.get("id"), "run_revision_id": run.get("specTemplateRevisionId"),
+                              "measured": m, "fails": fails, "model": model or "unknown",
+                              "shape_ok": not any("shape" in f for f in fails),
+                              "size_ok": not any("platform's" in f for f in fails)}
+    return {"instance": inst, "entries": entries, "unresolved": report}
+
+
+def legacy_class(e: dict[str, Any], model: str | None, failed_upscale: bool) -> str:
+    if e["role"] == "cover-1x1-text":
+        return "follows-clean"
+    if not e["size_ok"]:
+        return "failed"
+    if not e["shape_ok"] or failed_upscale:
+        return "regenerate-only"
+    if e["fails"]:
+        return "upscale-or-regenerate"
+    return "silent" if model and e["model"] == model else "regenerate-or-keep"
+
+
+def legacy_record(ctx: RunContext) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    key = f"legacy-covers:{ctx.spec_id}"
+    entry = memory.get(ctx, key)
+    if entry is None:
+        return {"roles": {}, "offers": []}, None
+    data, why = records.validated(entry)
+    if data is None:
+        raise Refusal("RECORD_REFUSED", f"{key} is not a record this tool wrote: {why}")
+    return {k: v for k, v in data.items() if k != "v"}, entry
+
+
+def verified_decisions(ctx: RunContext, rec: dict[str, Any], view: dict[str, Any], text: str | None
+                       ) -> dict[str, dict[str, Any]]:
+    """The remembered answers the chat still holds and that are not stale, per role.
+
+    Memory can be written by a run; the press cannot. An answer counts only when the chat's first press
+    for that cover on its offer (or, for a cover a Regenerate above it filled, that Regenerate's press)
+    is the same label, made before the offer was superseded. It goes stale when the old file changed, or,
+    for a Regenerate not yet carried out, when the image setting's text changed.
+    """
+    cache: dict[str, dict[str, Any]] = {}
+
+    def presses(oid: str) -> dict[str, Any]:
+        if oid not in cache:
+            try:
+                offer = read_offer(ctx, oid)
+                cache[oid] = chat.first_presses(offer, chat.messages_after(ctx, offer["offered_at"], 1))["answers"]
+            except Refusal:
+                cache[oid] = {}
+        return cache[oid]
+
+    out = {}
+    for role_name, ans in (rec.get("roles") or {}).items():
+        source = ans.get("filled_by") or role_name
+        got = presses(ans["offer"]).get(source)
+        expected = "regenerate" if ans.get("filled_by") else ans["action"]
+        if not got or got["label"] != ans.get("label") or got["action"] != expected:
+            continue
+        cur = view["entries"].get(role_name)
+        if cur is None or (ans.get("legacy") or {}).get("sha256") != cur["measured"]["sha256"]:
+            continue
+        if ans["action"] == "regenerate" and not ans.get("done_at") and ans.get("setting_text") != text:
+            continue
+        out[role_name] = ans
+    return out
+
+
+def legacy_status(ctx: RunContext, *, view: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    view = view if view is not None else legacy_view(ctx)
+    if view is None:
+        return None
+    model, text = setting_model(ctx)
+    rec, entry = legacy_record(ctx)
+    failed = rec.get("upscale_failed") or {}
+    decided = verified_decisions(ctx, rec, view, text)
+    classes, open_roles = {}, []
+    for role_name, e in view["entries"].items():
+        f = failed.get(role_name)
+        cls = legacy_class(e, model, bool(f and f.get("sha256") == e["measured"]["sha256"]))
+        classes[role_name] = cls
+        has_asset = memory.get(ctx, records.asset_key(ctx.spec_id, role_name)) is not None
+        if cls in ("regenerate-only", "upscale-or-regenerate", "regenerate-or-keep") and not has_asset:
+            ans = decided.get(role_name)
+            if ans is None or (cls == "regenerate-only" and ans["action"] != "regenerate"):
+                open_roles.append(role_name)
+    return {"view": view, "model": model, "text": text, "record": rec, "entry": entry, "classes": classes,
+            "decided": decided, "open": sorted(open_roles)}
+
+
+def report_entries(st: dict[str, Any], out: Any) -> list[dict[str, Any]]:
+    rows = list(st["view"]["unresolved"])
+    for role_name, e in sorted(st["view"]["entries"].items()):
+        cls = st["classes"][role_name]
+        row = {"role": role_name, "filename": e["filename"], "run_id": e["run_id"],
+               "measured": {"width": e["measured"]["width"], "height": e["measured"]["height"]},
+               "model": e["model"], "class": cls}
+        if out is True or cls == "failed":
+            row.update(status="adopted" if not e["fails"] else "failed",
+                       reason="; ".join(e["fails"]) or None)
+        elif cls == "silent":
+            row.update(status="adopted")
+        elif cls == "follows-clean":
+            clean = st["classes"].get("cover-1x1-clean")
+            row.update(status="adopted" if clean == "silent" and not e["fails"] else "awaiting-owner",
+                       reason=None if clean == "silent" else "re-made from the clean square once it is settled")
+        else:
+            ans = st["decided"].get(role_name)
+            row.update(status=f"decided: {ans['action']}" if ans else "awaiting-owner",
+                       reason="; ".join(e["fails"]) or (f"made by {e['model']}, not by the setting's model "
+                                                       f"{st['model'] or '(not resolved here)'}"))
+        rows.append({k: v for k, v in row.items() if v is not None})
+    return rows
+
+
+def adopt_legacy(ctx: RunContext, *, dry_run: bool = False) -> dict[str, Any] | None:
+    """Adopt what passes and needs no decision; record the rest in the progress record's legacy_report."""
+    if cover_run(ctx) is None:
+        return None
+    exp = exposure_now(ctx)
+    if exp["out"] == "not verified" and not dry_run:
+        # Before any old file is read: whether it may be adopted at all depends on what is out.
+        raise Refusal("EXPOSURE_NOT_VERIFIED", "whether this release is out is not verified, so its old covers are "
+                      "neither adopted nor offered: Create cover images reads both platforms first (`cmr.py scan`)",
+                      exposure=exp)
+    st = legacy_status(ctx)
+    if st is None:
+        return None
+    rows = report_entries(st, exp["out"])
+    result = {"exposure": {"out": exp["out"], "verified": exp["verified"]}, "legacy_report": rows,
+              "open": st["open"], "classes": st["classes"]}
+    if dry_run:
+        return {**result, "dry_run": True}
+    adopted = {}
+    for row in rows:
+        if row.get("status") != "adopted" or not row.get("role"):
+            continue
+        e = st["view"]["entries"][row["role"]]
+        key = records.asset_key(ctx.spec_id, row["role"])
+        rec = records.build("asset", role=row["role"], origin="legacy", state="approved", s3_key=e["s3_key"],
+                            **{k: e["measured"][k] for k in ("width", "height", "bytes", "sha256", "format", "mode")
+                               if e["measured"].get(k) is not None},
+                            legacy_note=f"adopted {records.now_iso()[:10]}; made before the records",
+                            legacy={k: e[k] for k in ("run_id", "run_revision_id", "filename", "model") if e.get(k)},
+                            approved_at=records.now_iso(), approval={"legacy": True, "run_id": e["run_id"]},
+                            made_in=made_in(ctx))
+        try:
+            memory.upsert(ctx, key, rec, if_absent=True)
+        except memory.Conflict:
+            pass  # another adopter wrote it first; its record stands
+        adopted[row["role"]] = key
+    merge_progress(ctx, approved=adopted, legacy_report=rows,
+                   stage="done" if len(adopted) == len(COVER_ROLES) else None)
+    return {**result, "adopted": adopted}
+
+
+def merge_progress(ctx: RunContext, *, approved: dict[str, str] | None = None,
+                   legacy_report: list[dict[str, Any]] | None = None, stage: str | None = None) -> None:
+    """Merge into `progress:<spec>:covers` by a conditional replace; a lost race re-reads and merges again."""
+    pkey = f"progress:{ctx.spec_id}:covers"
+    for _ in range(3):
+        entry = memory.get(ctx, pkey)
+        data = dict((entry or {}).get("data") or {"stage": "concept", "approved": {}})
+        data.pop("v", None)
+        new = {**data, "approved": {**(data.get("approved") or {}), **(approved or {})}}
+        if legacy_report is not None:
+            new["legacy_report"] = legacy_report
+        if stage:
+            new["stage"] = stage
+        if entry is not None and new == data:
+            return  # nothing changed: a second adoption writes nothing
+        try:
+            write(ctx, pkey, records.build("progress", **new),
+                  replace={"_updated_at": entry.get("updatedAt")} if entry else None)
+            return
+        except memory.Conflict:
+            continue
+    raise Refusal("RECORD_CONFLICT", f"{pkey} kept changing; run the command again")
+
+
+def ensure_adopted(ctx: RunContext) -> dict[str, Any] | None:
+    """Adopt a release's old covers on first need (replaces the refusal "the owner adopts them first").
+
+    A no-op for a release whose covers were never made, and once any cover record exists, unless the
+    release went out while covers still awaited the owner.
+    """
+    if not (ctx.spec_id and ctx.process_id and ctx.project_id):
+        return None
+    if memory.query(ctx, f"asset:{ctx.spec_id}:cover-", limit=1):
+        # Covers left to the owner while the release was not out get no choice once it is: adopt what passes.
+        rows = ((memory.get(ctx, f"progress:{ctx.spec_id}:covers") or {}).get("data") or {}).get("legacy_report")
+        # Any row not yet settled (awaiting the owner, or decided and not carried out) has no way forward
+        # once the release is out; adoption turns each into adopted or failed.
+        undone = [r for r, ans in (legacy_record(ctx)[0].get("roles") or {}).items() if not ans.get("done_at")]
+        if not undone and not any(r.get("status") not in ("adopted", "failed") for r in rows or []):
+            return None
+        if exposure_now(ctx)["out"] is not True:
+            return None
+    return adopt_legacy(ctx)
+
+
+def legacy_refusal(ctx: RunContext, role_name: str) -> Refusal | None:
+    """Why a cover the step needs has no record: its old file awaits the owner, or failed its check."""
+    entry = memory.get(ctx, f"progress:{ctx.spec_id}:covers")
+    for row in ((entry or {}).get("data") or {}).get("legacy_report") or []:
+        if row.get("role") != role_name:
+            continue
+        size = row.get("measured") or {}
+        what = f"{row.get('filename')} ({size.get('width')}×{size.get('height')})"
+        if row.get("status") == "failed":
+            return Refusal("LEGACY_COVER_FAILED", f"{role_name}: the old file {what} failed its check: "
+                           f"{row.get('reason')}; the destination's upscale offer is the way", EXIT_SHORT, report=row)
+        if row.get("status") != "adopted":
+            return Refusal("LEGACY_COVER_AWAITING", f"{role_name}: this cover awaits the owner's choice: run Create "
+                           f"cover images ({what}, {row.get('reason') or row.get('class')})", report=row)
+    return None
+
+
+def cover_price(ctx: RunContext, role_name: str) -> dict[str, Any]:
+    pv = providers.current()
+    resolved = resolve_policy(ctx, "image")
+    cap = pv.describe(resolved.model)
+    renders, refs = CHAIN_COST[role_name]
+    try:
+        payload = pv.image_request(cap, "a cover", ROLES[role_name].ratio, ["https://ref.invalid/x"] * refs,
+                                   resolved.payload())
+    except Refusal:
+        payload = pv.image_request(cap, "a cover", ROLES[role_name].ratio, [], resolved.payload())
+    p = pv.price(cap, payload)
+    credits = p.get("credits")
+    return {"price": round(credits * renders, 2) if isinstance(credits, (int, float)) else None,
+            "model": resolved.model}
+
+
+def upscale_estimate(m: dict[str, Any], rl: Role) -> tuple[float, float]:
+    """(factor, GPU seconds) of fitting a measured file to its role's target by the engine, then Lanczos."""
+    w, h = m["width"], m["height"]
+    tw, th = rl.target
+    factor = round(max(tw / w, th / h), 2)
+    seconds, px = 0.0, w * h
+    while w < tw or h < th:
+        seconds += ENGINE_SECONDS_720 * px / (720 * 720)
+        w, h, px = w * 4, h * 4, px * 16
+    return factor, round(seconds, 1)
+
+
+def money(value: float | None) -> str:
+    return "price not stated" if value is None else f"≈{value:g} {providers.current().CURRENCY}"
+
+
+def cover_choices(role_name: str, cls: str, measured: dict[str, Any], price: dict[str, Any]) -> list[dict[str, Any]]:
+    """The buttons a class of old cover allows; none for a class that is reported, never offered.
+
+    "failed" (its size not the platform's) is never open today; were it ever open, a Regenerate for it
+    would be offered on a file nobody measured right, so it gets no button (review 3, L4).
+    """
+    if cls not in ("upscale-or-regenerate", "regenerate-only", "regenerate-or-keep"):
+        return []
+    name = COVER_NAMES[role_name]
+    out = []
+    if cls == "upscale-or-regenerate":
+        factor, gpu = upscale_estimate(measured, ROLES[role_name])
+        out.append({"label": f"Upscale {name} ×{factor} · ≈{gpu:g} s GPU", "action": "upscale",
+                    "subject": role_name, "factor": factor, "gpu_s": gpu, "engine": "realesrgan-x4plus+lanczos"})
+    out.append({"label": f"Regenerate {name} with {price['model']} · {money(price['price'])}",
+                "action": "regenerate", "subject": role_name, "price": price["price"] or 0})
+    if cls == "regenerate-or-keep":
+        out.append({"label": f"Keep {name}", "action": "keep", "subject": role_name})
+    return out
+
+
+def offer_legacy_covers(ctx: RunContext) -> dict[str, Any]:
+    """One message per release: every old cover that needs the owner's choice, with its price (D1)."""
+    if ctx.step_title != COVER_STEP:
+        raise Refusal("LEGACY_OFFER_STEP", f"only {COVER_STEP} asks about old covers; this step records them as "
+                      "awaiting and refuses their use")
+    st = legacy_status(ctx)
+    if st is None:
+        raise Refusal("NOTHING_TO_CHOOSE", "this release has no covers from before the records")
+    exp = exposure_now(ctx)
+    if exp["out"] == "not verified":
+        raise Refusal("EXPOSURE_NOT_VERIFIED", "whether this release is out is not verified: read both platforms "
+                      "first (`cmr.py scan`); nothing is offered until then", exposure=exp)
+    if exp["out"] is True:
+        raise out_refusal(exp, "its old covers are reported, and no choice is offered")
+    # Regenerate is offered on reads of this run only: an earlier run's "nothing found", made under a title
+    # since changed or before an upload, would put a paid choice to the owner on a stale read.
+    exposure.check_fresh(exp, "regenerate", ctx.started())
+    if not st["open"]:
+        raise Refusal("NOTHING_TO_CHOOSE", "every old cover of this release has an answer, or needs none",
+                      decided=sorted(st["decided"]))
+    oid = secrets.token_hex(2)
+    choices, lines = [], []
+    model = st["model"]
+    entries = st["view"]["entries"]
+    head = (f"{entries[next(iter(entries))]['model']}" if entries else "an unknown model")
+    lines.append(f"Covers made before the records, by {head}. Your image setting is “{st['text']}” → "
+                 f"{model or 'not resolved here'}. Press one button per cover.")
+    prices: dict[str, float | None] = {}
+    for role_name in CHAIN:
+        if role_name not in st["open"]:
+            continue
+        e = entries[role_name]
+        name = COVER_NAMES[role_name]
+        cls = st["classes"][role_name]
+        price = cover_price(ctx, role_name)
+        prices[role_name] = price["price"]
+        size = f"{e['measured']['width']}×{e['measured']['height']}"
+        verdict = "; ".join(e["fails"]) or f"passes; made by {e['model']}"
+        lines.append(f"• {name[0].upper() + name[1:]} — {size}: {verdict}.")
+        choices += cover_choices(role_name, cls, e["measured"], price)
+        below = [r for r in CHAIN[CHAIN.index(role_name) + 1:] if r in entries]
+        if below:
+            names = [COVER_NAMES[r] for r in below]
+            joined = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
+            lines.append(f"    Regenerate also re-makes {joined}.")
+    if "cover-1x1-text" in entries:
+        lines.append("• The square with text — re-made from the clean square (free).")
+    for c in choices:
+        c["label"] = f"{c['label']} · {oid}"
+    cheap_price = sum((prices[c["subject"]] or 0) for c in choices
+                      if c["action"] == "regenerate" and st["classes"][c["subject"]] == "regenerate-only")
+    cheap_gpu = round(sum(c["gpu_s"] for c in choices if c["action"] == "upscale"), 1)
+    full = round(sum(p or 0 for p in prices.values()), 2)
+    totals = {"cheapest": {"price": round(cheap_price, 2), "gpu_s": cheap_gpu}, "full": {"price": full}}
+    lines.append(f"Cheapest: keep or upscale what allows it — {money(totals['cheapest']['price'])}, "
+                 f"≈{cheap_gpu:g} s GPU. Everything new: {money(full)}.")
+    lines.append("After any change, the music videos are re-rendered.")
+    rec, entry = legacy_record(ctx)
+    nearby = nearby_open(ctx, rec)
+    if nearby:
+        # "Not out" rests on titles; an upload of the song under another title would not have matched.
+        title = (raw_record(ctx, f"release:{ctx.spec_id}")[0] or {}).get("title") or "this song"
+        lines.append(f"Before anything is changed: the channel has uploads near this release that did not match "
+                     f"{title} by title. If one of them is the song, it is out and the covers stay as they are.")
+        lines += [f"• {v.get('title')} — {v.get('published_at', '')[:10]} — https://www.youtube.com/watch?v="
+                  f"{v['video_id']}" for v in nearby]
+        choices += [{"label": f"None of the listed videos is {title} · {oid}", "action": "none-of-these",
+                     "subject": "nearby"},
+                    {"label": f"One of the listed videos is {title} · {oid}", "action": "is-song",
+                     "subject": "nearby"}]
+    offered_at = records.now_iso()
+    offer_rec = records.build(
+        "offer", id=oid, subject="legacy-covers",
+        subjects=[r for r in CHAIN if r in st["open"]] + (["nearby"] if nearby else []), choices=choices,
+        offered_at=offered_at, text=st["text"],
+        **({"nearby": [v["video_id"] for v in nearby]} if nearby else {}))
+    chat.send_buttons(ctx, "\n".join(lines), [{"label": c["label"], "command": c["label"]} for c in choices])
+    # Recorded, and the older offers superseded, only once the owner can see this one (as offer_questions).
+    write(ctx, f"offer:{ctx.spec_id}:{oid}", offer_rec)
+    for old in rec.get("offers") or []:
+        try:
+            o = read_offer(ctx, old)
+        except Refusal:
+            continue
+        if not o.get("superseded_at"):
+            write(ctx, o["_key"], records.build("offer", **{**strip(o), "superseded_at": offered_at}), replace=o)
+    rec["offers"] = [*(rec.get("offers") or []), oid]
+    write(ctx, f"legacy-covers:{ctx.spec_id}", records.build("legacy-covers", **rec),
+          replace={"_updated_at": entry.get("updatedAt")} if entry else None)
+    return {"offer": oid, "choices": choices, "offered_at": offered_at, "totals": totals, "text": "\n".join(lines),
+            "covers": {r: st["classes"][r] for r in st["view"]["entries"]}}
+
+
+def nearby_open(ctx: RunContext, rec: dict[str, Any]) -> list[dict[str, Any]]:
+    """The channel's unmatched uploads near the release that the owner has not yet said are not the song."""
+    scan, _ = scan_record(ctx)
+    nearby = (((scan or {}).get("youtube") or {}).get("nearby_unmatched")) or []
+    said = rec.get("nearby") or {}
+    if said.get("action") == "none-of-these" and set(said.get("videos") or []) >= {v["video_id"] for v in nearby}:
+        return []
+    return nearby
+
+
+def await_per_subject(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
+    """Several presses on one offer, one answer per subject, until all are answered or the wait ends."""
+    offer = read_offer(ctx, a.offer)
+    subjects = set(offer.get("subjects") or [])
+    older = []
+    if offer.get("subject") == "legacy-covers":
+        rec, _ = legacy_record(ctx)
+        for oid in rec.get("offers") or []:
+            if oid != a.offer:
+                try:
+                    older.append(read_offer(ctx, oid))
+                except Refusal:
+                    pass
+
+    def filled(answers: dict[str, Any]) -> set[str]:
+        got = set(answers)
+        for r, ans in answers.items():
+            if ans["action"] == "regenerate" and r in CHAIN:
+                got |= set(CHAIN[CHAIN.index(r):])
+        return got
+
+    def done(msgs: list[dict[str, Any]]) -> bool:
+        ans = chat.first_presses(offer, msgs, older)["answers"]
+        return "*" in ans or subjects <= filled(ans)
+
+    msgs = chat.messages_after(ctx, offer["offered_at"], a.timeout, done)
+    got = chat.first_presses(offer, msgs, older)
+    answers = {s: {**v, "by": "press"} for s, v in got["answers"].items()}
+    if offer.get("subject") == "legacy-covers":
+        answers = record_legacy_answers(ctx, offer, answers)
+    open_subjects = sorted(subjects - set(answers) - ({"*"} if "*" in answers else set())) \
+        if "*" not in answers else []
+    return {"offer": a.offer, "answered": answers, "open": open_subjects, "ignored": got["ignored"],
+            "late": got["late"]}
+
+
+def record_legacy_answers(ctx: RunContext, offer: dict[str, Any], answers: dict[str, Any]) -> dict[str, Any]:
+    """Remember the owner's answers per release; a Regenerate fills every cover below it in the chain."""
+    view = legacy_view(ctx)
+    _, text = setting_model(ctx)
+    for r in CHAIN:
+        ans = answers.get(r)
+        if ans and ans["action"] == "regenerate":
+            for below in CHAIN[CHAIN.index(r) + 1:]:
+                if below in (offer.get("subjects") or []) or below in (view or {}).get("entries", {}):
+                    answers[below] = {**ans, "by": "chain", "filled_by": r}
+            break
+    rec, entry = legacy_record(ctx)
+    if "nearby" in answers:
+        ans = answers["nearby"]
+        rec["nearby"] = {"action": ans["action"], "offer": offer["id"], "label": ans["label"], "at": ans["at"],
+                         "message_id": ans.get("message_id"), "videos": offer.get("nearby") or []}
+    for role_name, ans in answers.items():
+        e = (view or {}).get("entries", {}).get(role_name)
+        if e is None or role_name not in ROLES:
+            continue
+        rec.setdefault("roles", {})[role_name] = {
+            "action": ans["action"], "offer": offer["id"], "label": ans["label"], "at": ans["at"],
+            "message_id": ans.get("message_id"), **({"filled_by": ans["filled_by"]} if ans.get("filled_by") else {}),
+            "legacy": {"run_id": e["run_id"], "filename": e["filename"], "sha256": e["measured"]["sha256"],
+                       "width": e["measured"]["width"], "height": e["measured"]["height"], "model": e["model"]},
+            "setting_text": text}
+    write(ctx, f"legacy-covers:{ctx.spec_id}", records.build("legacy-covers", **rec),
+          replace={"_updated_at": entry.get("updatedAt")} if entry else None)
+    return answers
+
+
+def cmd_legacy_covers(a: argparse.Namespace) -> dict[str, Any]:
+    ctx = read_context()
+    ctx.need("spec_id", "process_id", "project_id", "chat_id")
+    st = legacy_status(ctx)
+    if st is None:
+        raise Refusal("NOTHING_TO_CHOOSE", "this release has no covers from before the records")
+    if a.action == "status":
+        return {"classes": st["classes"], "open": st["open"],
+                "roles": {r: {k: v for k, v in ans.items() if k != "legacy"} for r, ans in st["decided"].items()},
+                "setting": {"text": st["text"], "model": st["model"]}}
+    return legacy_apply(ctx, st)
+
+
+def legacy_apply(ctx: RunContext, st: dict[str, Any]) -> dict[str, Any]:
+    """Carry out the owner's answers, in chain order, after both platforms were read again (C2)."""
+    if ctx.step_title != COVER_STEP:
+        raise Refusal("LEGACY_OFFER_STEP", f"the owner's answers about old covers are carried out in {COVER_STEP}")
+    if st["open"]:
+        raise Refusal("LEGACY_COVERS_OPEN", f"{', '.join(st['open'])} still await the owner's answer; nothing is "
+                      "generated, upscaled or kept before every cover has one", open=st["open"])
+    todo = {r: ans for r, ans in st["decided"].items() if not ans.get("done_at")
+            and memory.get(ctx, records.asset_key(ctx.spec_id, r)) is None}
+    if not todo:
+        raise Refusal("NOTHING_TO_DO", "every answer is carried out already")
+    since = max(ans["at"] for ans in todo.values())
+    acts = {ans["action"] for ans in todo.values()}
+    exp = exposure_now(ctx)
+    if exp["out"] is True:
+        raise out_refusal(exp, "nothing the owner chose is carried out")
+    rec_now, _ = legacy_record(ctx)
+    if (rec_now.get("nearby") or {}).get("action") == "is-song":
+        raise Refusal("RELEASE_OUT", "the owner says one of the uploads near this release is the song: it is out, "
+                      "and nothing the owner chose is carried out; tell him which videos were listed")
+    if nearby_open(ctx, rec_now):
+        raise Refusal("NEARBY_UNCHECKED", "the channel has uploads near this release that did not match its title, "
+                      "and the owner has not said none of them is the song: offer the covers again "
+                      "(`offer --legacy-covers`), which lists them")
+    for act in ("regenerate", "upscale") if acts & {"regenerate", "upscale"} else ("regenerate",):
+        exposure.check_fresh(exp, act, ctx.started(), since)
+    rec, entry = legacy_record(ctx)
+    view = st["view"]
+    kept, upscaled, failed, regen = [], {}, {}, []
+    approved: dict[str, str] = {}
+    for role_name in CHAIN:
+        ans = todo.get(role_name)
+        if ans is None:
+            continue
+        e = view["entries"][role_name]
+        rl = ROLES[role_name]
+        legacy = {k: e[k] for k in ("run_id", "run_revision_id", "filename", "model") if e.get(k)}
+        decision = {"action": ans["action"], "offer": ans["offer"], "label": ans["label"]}
+        base = dict(role=role_name, origin="legacy", s3_key=e["s3_key"],
+                    **{k: e["measured"][k] for k in ("width", "height", "bytes", "sha256", "format", "mode")
+                       if e["measured"].get(k) is not None},
+                    legacy_note=f"made before the records; the owner chose {ans['action']}", made_in=made_in(ctx))
+        if ans["action"] == "keep":
+            key = records.asset_key(ctx.spec_id, role_name)
+            write(ctx, key, records.build("asset", **base, state="approved", legacy={**legacy, "decision": decision},
+                                          approved_at=records.now_iso(),
+                                          approval={"message_id": ans.get("message_id"), "label": ans["label"]}))
+            approved[role_name] = key
+            kept.append(role_name)
+        elif ans["action"] == "upscale":
+            source = next_candidate(ctx, role_name, records.build("asset", **base, state="candidate",
+                                                                  legacy={**legacy, "decision": decision}))
+            try:
+                path = storage.download(e["s3_key"], scratch("legacy-upscale"))
+                fitted, method = fit_file(path, rl.target)
+                m = measured_record(fitted, "image")
+                fails = check_role(rl, m) + ([] if method.get("passes") else ["the engine did not run (Lanczos only)"])
+            except Refusal as err:
+                fails, method, m, fitted = [f"{err.code}: {err}"], None, None, None
+            if fails:
+                failed[role_name] = "; ".join(fails)
+                continue
+            method["offer"] = ans["offer"]
+            key_s3 = storage.upload(fitted, name=f"{role_name}-{m['width']}x{m['height']}.png")
+            key = records.asset_key(ctx.spec_id, role_name)
+            write(ctx, key, records.build("asset", role=role_name, origin="upscaled", state="approved",
+                                          made_in=made_in(ctx), source_asset=source, method=method, s3_key=key_s3,
+                                          **m, approved_at=records.now_iso(), libraries=libraries(),
+                                          approval={"message_id": ans.get("message_id"), "label": ans["label"]}))
+            approved[role_name] = key
+            upscaled[role_name] = key
+        else:
+            regen.append(role_name)
+    now = records.now_iso()
+    for role_name in [*kept, *upscaled, *regen]:
+        rec["roles"][role_name] = {**rec["roles"][role_name], "done_at": now}
+    if failed:
+        rec["upscale_failed"] = {**(rec.get("upscale_failed") or {}),
+                                 **{r: {"sha256": view["entries"][r]["measured"]["sha256"], "reason": why}
+                                    for r, why in failed.items()}}
+        for r in failed:
+            rec["roles"].pop(r, None)
+    write(ctx, f"legacy-covers:{ctx.spec_id}", records.build("legacy-covers", **rec),
+          replace={"_updated_at": entry.get("updatedAt")} if entry else None)
+    stage = CHAIN_STAGE[regen[0]] if regen else ("finalize" if not failed else None)
+    merge_progress(ctx, approved=approved, stage=stage)
+    return {"kept": kept, "upscaled": upscaled, "regenerate": regen, "upscale_failed": failed, "stage": stage,
+            "next": ("the failed covers are offered again, Regenerate only" if failed else
+                     "re-make the square with text from the clean square (`overlay`)" if "cover-1x1-clean" in kept
+                     else None)}
+
+
+def legacy_gate(ctx: RunContext, role_name: str) -> None:
+    """A cover with an old file is generated only after the owner's Regenerate for it was carried out."""
+    view = ensure_adopted(ctx)
+    entry = memory.get(ctx, f"progress:{ctx.spec_id}:covers")
+    rows = [r for r in ((entry or {}).get("data") or {}).get("legacy_report") or [] if r.get("role") == role_name]
+    if view is None and not rows:
+        return
+    if not rows or rows[0].get("status") == "adopted":
+        return
+    rec, _ = legacy_record(ctx)
+    ans = (rec.get("roles") or {}).get(role_name) or {}
+    if ans.get("action") == "regenerate" and ans.get("done_at"):
+        st = legacy_status(ctx)
+        if st and role_name in st["decided"]:
+            return
+    raise Refusal("LEGACY_COVER_UNDECIDED", f"{role_name} has a cover from before the records: it is generated only "
+                  "after the owner chose Regenerate for it and `cmr.py legacy-covers apply` carried it out")
+
+
+# ── story Shorts ───────────────────────────────────────────────────────────────────────────────────
+
+def full_video_at(exp: dict[str, Any]) -> datetime | None:
+    """When this release's full video went or goes public: the earliest of its long videos, public or scheduled."""
+    times = [ts(v.get("published_at")) for v in exp["public"] if v.get("format") == "long"] + \
+            [ts(v.get("publish_at")) for v in exp["scheduled"] if v.get("format") == "long"]
+    times = [t for t in times if t is not None]
+    return min(times) if times else None
+
+
+def cmd_story_plan(a: argparse.Namespace) -> dict[str, Any]:
+    ctx = read_context()
+    ctx.need("spec_id", "process_id", "project_id", "chat_id")
+    release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
+    if not release or not release.get("date"):
+        raise Refusal("RELEASE_MISSING", "the release has no date record: Ensure the release first")
+    zone = channel_profile(ctx, a.profile_template_id).get("timezone")
+    if not zone:
+        raise Refusal("PROFILE_MISSING", "profile:channel has no timezone")
+    days = story.parse_days(config_value("MUSIC_STORY_SHORTS_DAYS"))
+    now = datetime.fromisoformat(a.now.replace("Z", "+00:00")) if a.now else datetime.now(timezone.utc)
+    busy = set()
+    for e in memory.query_all(ctx, "release:"):
+        d = e.get("data") if isinstance(e.get("data"), dict) else {}
+        if d.get("spec") != ctx.spec_id and d.get("status") in ("held", "committed") and d.get("date"):
+            busy.add(d["date"])
+    # The channel, read in this run, says whether the full video exists and when it went public: story
+    # Shorts follow it, never come before it (the owner's rule).
+    exp = exposure_now(ctx, "story-shorts")
+    full_at = full_video_at(exp)
+    if full_at is None:
+        raise Refusal("MAIN_VIDEO_MISSING", "this release's full video is neither public nor scheduled on the channel: "
+                      "story Shorts follow it and are never planned before it. Distribute video to YouTube uploads it "
+                      "first", exposure=exp)
+    plan = story.plan(days, zone, release["date"], now, busy, full_at)
+    out: dict[str, Any] = {"mode": plan["mode"], "release_date": release["date"], "anchor": plan["anchor"],
+                           "zone": zone}
+    asked = read_offer(ctx, a.answers) if a.answers else None
+    if asked and asked.get("subject") == "story:slots":
+        return {**out, **slot_answer(ctx, a, asked, plan, zone, now, release)}
+    if plan["mode"] == "long-out":
+        if ctx.started_by != "person":
+            raise Refusal("SCHEDULED_RUN", "a scheduled run proposes, makes and schedules no story Shorts for a "
+                          "release whose full video went public long ago: the owner starts the step")
+        shorts = [v for v in [*exp["public"], *exp["scheduled"]] if v.get("format") == "short"]
+        # A story Short titled without the song's words never matched; the channel's unmatched Shorts near
+        # the release are put to the owner too (a long upload is no story Short).
+        scan, _ = scan_record(ctx)
+        shorts += [{**v, "format": "short", "story": False}
+                   for v in (((scan or {}).get("youtube") or {}).get("nearby_unmatched") or [])
+                   if (v.get("duration_s") or 0) <= 180]
+        answers = pressed(ctx, a.answers or None, "story:shorts")
+        existing = [v for v in shorts if v.get("story") or answers.get(v["video_id"], {}).get("action") == "is-story"]
+        if existing:
+            return {**out, "action": "stop", "existing": [
+                {"video_id": v["video_id"], "title": v.get("title"),
+                 "date": v.get("publish_at") or v.get("published_at"),
+                 "link": f"https://www.youtube.com/watch?v={v['video_id']}"} for v in existing]}
+        unclear = [v for v in shorts if not v.get("story") and v["video_id"] not in answers]
+        if unclear:
+            title = release.get("title")
+            choices = []
+            for v in unclear:
+                name = f"{v.get('title')} ({v['video_id']})"
+                choices += [{"label": f"{name} is a story Short of {title}", "action": "is-story",
+                             "subject": v["video_id"]},
+                            {"label": f"{name} is not a story Short", "action": "not-story", "subject": v["video_id"]}]
+            asked = offer_questions(ctx, "story:shorts", f"{title}: is each of these Shorts a story Short of the "
+                                    "song? The tool does not guess.", choices)
+            return {**out, "action": "ask", **asked}
+    slots = plan["slots"]
+    if a.slots:
+        slots = owner_slots(a.slots, zone, now)
+    carried = carried_slots(ctx)
+    # A note nobody pressed is only a note; anything else carrying the rule's slots is the owner's choice
+    # in progress, which only a run he starts takes on, and which a later run never supersedes (R5-3).
+    if carried and (carried["pressed"] or carried["proposal"]) and ctx.started_by != "person":
+        raise Refusal("SCHEDULED_RUN", "the owner is choosing other dates for the story Shorts: only a run he "
+                      "starts asks him for them")
+    if carried and not a.slots:
+        oid = carried["offer"]["id"]
+        if carried["pressed"] == "other-dates":
+            return {**out, "action": "other-dates", "offer": oid, "set_slots": carried["set_slots"],
+                    "next": "ask the owner for the two dates and times, then `cmr.py story-plan --slots <UTC 1>,"
+                            "<UTC 2>`; once he confirms, move the story Shorts scheduled at set_slots to them"}
+        if carried["proposal"]:
+            if carried["pressed"] == "confirm-slots":
+                return {**out, **slot_answer(ctx, a, carried["offer"], plan, zone, now, release)}
+            return {**out, "action": "waiting", "offer": oid, "set_slots": carried["set_slots"],
+                    "next": f"the owner's own dates wait for his press: `cmr.py await --offer {oid}`, then "
+                            "story-plan again"}
+    if a.slots and carried:
+        return {**out, **propose_slots(ctx, slots, release, carried["set_slots"])}
+    if ctx.started_by == "schedule" and plan["mode"] == "new" and not a.slots:
+        # The owner's decision: a run its dependency started waits for no press. It takes the rule's slots
+        # and tells him which, and that he can move them on YouTube until they go out; a run a person
+        # started puts them to him as buttons (Requirement 5.6).
+        return {**out, **set_slots(ctx, slots, release)}
+    return {**out, **propose_slots(ctx, slots, release)}
+
+
+def set_slots(ctx: RunContext, slots: list[dict[str, Any]], release: dict[str, Any]) -> dict[str, Any]:
+    """The rule's slots, taken by a run nobody started by hand, and the owner told which.
+
+    The platform sends no message without buttons (plain text is the agent's own reply), so the note
+    carries one, "Other dates": the press reopens the choice in the next run the owner starts.
+    """
+    said = " and ".join(f"{s['date']} {s['local']} ({s['zone']})" for s in slots)
+    publish = [s["publish_at"] for s in slots]
+    sent = offer_questions(ctx, "story:slots", f"{release.get('title')}: the two story Shorts are set for {said}, a "
+                           "week after the full video, by the recipe's rule, and uploaded scheduled. You can move "
+                           "them on YouTube (YouTube Studio, each Short's visibility) until they go out, or press "
+                           "Other dates and start “Create music story shorts” to choose others.",
+                           [{"label": "Other dates", "action": "other-dates", "subject": "*", "set_slots": publish}])
+    return {"action": "set", "confirmed": True, "by": "rule", "slots": publish, **sent}
+
+
+def carried_slots(ctx: RunContext) -> dict[str, Any] | None:
+    """The open slots question that carries the rule's slots a scheduled run set (its note, or the owner's
+    own dates proposed after he pressed "Other dates"), with the press on it, if any."""
+    for offer in open_offers(ctx, "story:slots"):
+        rule = next((c.get("set_slots") for c in offer.get("choices") or [] if c.get("set_slots")), None)
+        if rule:
+            said = pressed(ctx, offer["id"], "story:slots").get("*") or {}
+            proposal = any(c["action"] == "confirm-slots" for c in offer.get("choices") or [])
+            return {"offer": offer, "set_slots": rule, "pressed": said.get("action"), "proposal": proposal}
+    return None
+
+
+def cmd_publish_plan(a: argparse.Namespace) -> dict[str, Any]:
+    """When the full video, the 60 s Short and the 30 s preview go out, from the release record (Task 6, 6.7).
+
+    Before the release time: the full and the Short are scheduled at it, the preview at D − 2 days 19:00
+    (or at once when that has passed), announcing the premiere. Once the release time has passed (a song
+    out on the distributor before its videos were uploaded): YouTube refuses a past publishAt, so the full
+    video and the Short go public at once, the full first; the preview goes out right after them as an
+    ordinary Short whose description says the song is out now, with the full video's link (the owner's rule).
+    """
+    from zoneinfo import ZoneInfo
+    ctx = read_context()
+    ctx.need("spec_id", "process_id", "project_id")
+    release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
+    if not release or not release.get("date") or not release.get("time"):
+        raise Refusal("RELEASE_MISSING", "the release has no date and time record: Ensure the release first")
+    zone = channel_profile(ctx, a.profile_template_id).get("timezone")
+    if not zone:
+        raise Refusal("PROFILE_MISSING", "profile:channel has no timezone")
+    tz = ZoneInfo(zone)
+    now = datetime.fromisoformat(a.now.replace("Z", "+00:00")) if a.now else datetime.now(timezone.utc)
+    day = datetime.fromisoformat(release["date"]).date()
+    hh, mm = (int(x) for x in str(release["time"]).split(":")[:2])
+    at = datetime(day.year, day.month, day.day, hh, mm, tzinfo=tz)
+    preview_at = datetime.combine(day - timedelta(days=2), story.HOUR, tz)
+    released = at <= now
+
+    def slot(when: datetime | None) -> dict[str, Any]:
+        if when is None or when <= now:
+            return {"now": True, "publish_at": None}
+        return {"now": False, "publish_at": story.utc_iso(when)}
+
+    # The full video goes first, so the Short's link is patched into its description after the Short is up.
+    # Scheduled, it is private until then and the placeholder line is never seen; public at once, it goes
+    # out without that line, which the patch adds (review 4, M3): never a literal placeholder in public.
+    full = {**slot(None if released else at), "short_link": "add-after" if released else "placeholder"}
+
+    return {"released": released, "date": release["date"], "time": release["time"], "zone": zone,
+            "full": full, "short": slot(None if released else at),
+            "preview": {**slot(None if released else preview_at), "description": "out-now" if released else "premiere"},
+            "order": ["full", "short", "preview"]}
+
+
+def owner_slots(text: str, zone: str, now: datetime) -> list[dict[str, Any]]:
+    """Two dates the owner typed instead of the proposed ones, put to him again as buttons."""
+    from zoneinfo import ZoneInfo
+    out = []
+    for item in [x.strip() for x in text.split(",") if x.strip()]:
+        at = ts(item)
+        if at is None:
+            raise Refusal("USAGE", f"--slots takes two UTC timestamps; {item!r} is not one")
+        local = at.astimezone(ZoneInfo(zone))
+        out.append({"date": local.date().isoformat(), "local": f"{local:%H:%M}", "zone": zone,
+                    "publish_at": at.isoformat().replace("+00:00", "Z")})
+    if len(out) != 2:
+        raise Refusal("USAGE", "--slots takes the two story Shorts' times, comma-separated")
+    passed = [s["publish_at"] for s in out if ts(s["publish_at"]) <= now]
+    if passed:
+        raise Refusal("SLOT_PASSED", f"{', '.join(passed)} has passed: ask the owner for dates ahead")
+    return out
+
+
+def propose_slots(ctx: RunContext, slots: list[dict[str, Any]], release: dict[str, Any],
+                  set_slots: list[str] | None = None) -> dict[str, Any]:
+    """The slots go to the owner as buttons; only his press confirms them (they become public publishAt's).
+
+    `set_slots`: the slots a scheduled run already set, which his dates replace; they are kept in the
+    question itself, so his press answers "move" whichever run reads it.
+    """
+    said = " and ".join(f"{s['date']} {s['local']} ({s['zone']})" for s in slots)
+    carry = {"set_slots": set_slots} if set_slots else {}
+    choices = [{"label": f"Schedule the story Shorts on {said}", "action": "confirm-slots", "subject": "*",
+                "slots": [s["publish_at"] for s in slots], **carry},
+               {"label": "Other dates", "action": "other-dates", "subject": "*", **carry}]
+    sent = offer_questions(ctx, "story:slots", f"{release.get('title')}: the two story Shorts go out on {said}. "
+                           "Press to confirm, or Other dates and type the two you want.", choices)
+    return {"action": "propose", "slots": slots, **sent}
+
+
+def slot_answer(ctx: RunContext, a: argparse.Namespace, offer: dict[str, Any], plan: dict[str, Any], zone: str,
+                now: datetime, release: dict[str, Any]) -> dict[str, Any]:
+    """The owner's press on the slots offer, read from the chat; the slots are the offer's own, never typed in."""
+    said = pressed(ctx, offer["id"], "story:slots").get("*")
+    if said is None:
+        return {"action": "waiting", "offer": offer["id"],
+                "next": f"no press yet: `cmr.py await --offer {offer['id']}`, then story-plan --answers again"}
+    if said["action"] == "other-dates":
+        return {"action": "other-dates", "next": "ask the owner for the two dates and times, then "
+                "`cmr.py story-plan --slots <UTC 1>,<UTC 2>`, which puts them to him as buttons"}
+    if said["action"] == "other-dates" and any(c.get("set_slots") for c in offer["choices"]):
+        rule = next(c["set_slots"] for c in offer["choices"] if c.get("set_slots"))
+        return {"action": "other-dates", "set_slots": rule, "next": "ask the owner for the two dates and times, "
+                "then `cmr.py story-plan --slots <UTC 1>,<UTC 2>`"}
+    choice = next(c for c in offer["choices"] if c["action"] == "confirm-slots")
+    passed = [x for x in choice["slots"] if ts(x) <= now]
+    if passed:
+        again = propose_slots(ctx, plan["slots"], release, choice.get("set_slots"))
+        raise Refusal("SLOT_PASSED", f"{', '.join(passed)} has passed since the owner confirmed it: new slots are "
+                      f"proposed in offer {again['offer']}", slots=plan["slots"], offer=again["offer"])
+    if choice.get("set_slots"):
+        # The Shorts are on the channel already, scheduled at the rule's slots: they are moved, never
+        # generated or uploaded again (youtube-metadata's `apply_video.py schedule`, one per Short).
+        return {"action": "move", "confirmed": True, "slots": choice["slots"], "set_slots": choice["set_slots"],
+                "offer": offer["id"], "next": "move each story Short scheduled at set_slots to its new slot with "
+                "youtube-metadata: scripts/apply_video.py schedule --video-id <id> --publish-at <slot>"}
+    return {"confirmed": True, "slots": choice["slots"], "offer": offer["id"]}
+
+
+# ── run artifacts and their provenance ────────────────────────────────────────────────────────────
+
+def provenance_rows(ctx: RunContext, items: list[tuple[str, str | None]], this_run: dict[str, Any],
+                    files: dict[str, Path] | None = None) -> list[dict[str, Any]]:
+    def read(key: str) -> dict[str, Any] | None:
+        try:
+            return read_asset(ctx, key)
+        except Refusal:
+            return None
+    rows = []
+    for filename, key in items:
+        rec = read_asset(ctx, key) if key else None
+        rows.append(provenance.row(filename, key, rec, this_run, read))
+    return rows
+
+
+def cmd_artifacts(a: argparse.Namespace) -> dict[str, Any]:
+    """The `update-task` file: each asset's file checked against its record, and the two provenance files."""
+    ctx = read_context()
+    ctx.need("spec_id", "process_id", "project_id")
+    out_dir = work_dir() / f"artifacts-{int(time.time() * 1000)}"
+    out_dir.mkdir(parents=True)
+    created, items = [], []
+    for key in a.asset:
+        rec = read_asset(ctx, key)
+        check_chain(ctx, rec)
+        suffix = Path(rec["s3_key"]).suffix or ".bin"
+        name = f"{rec['role']}" + (f"-{rec['width']}x{rec['height']}" if rec.get("width") else "") + suffix
+        path = storage.download(rec["s3_key"], out_dir / name)
+        if measure.sha256(path) != rec["sha256"]:
+            raise Refusal("NOT_THE_TOOLS_FILE", f"the stored file of {key} is not the one its record names (its "
+                          "sha256 differs); it is not handed over")
+        created.append({"localPath": str(path), "filename": name})
+        items.append((name, key))
+    for f in a.file:
+        p = Path(f)
+        if not p.is_file():
+            raise Refusal("USAGE", f"--file {f} is not a file")
+        created.append({"localPath": str(p.resolve()), "filename": p.name})
+        items.append((p.name, None))
+    this_run = made_in(ctx)
+    rows = provenance_rows(ctx, items, this_run)
+    (out_dir / "provenance.json").write_text(provenance.render_json(rows, this_run), encoding="utf-8")
+    (out_dir / "provenance.md").write_text(provenance.render_md(rows), encoding="utf-8")
+    created += [{"localPath": str(out_dir / "provenance.md"), "filename": "provenance.md"},
+                {"localPath": str(out_dir / "provenance.json"), "filename": "provenance.json"}]
+    doc: dict[str, Any] = {"created_files": created}
+    if a.summary_file:
+        # The summary is the step's own, in the format its design prescribes: passed through unchanged.
+        doc["summary"] = Path(a.summary_file).read_text(encoding="utf-8")
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(a.out).write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"out": a.out, "files": [c["filename"] for c in created], "rows": rows}
+
+
+def cmd_verify_artifacts(a: argparse.Namespace) -> dict[str, Any]:
+    """Rebuild both provenance files from the records and compare them byte for byte."""
+    ctx = read_context()
+    doc = read_json_file(a.file, "the artifacts file")
+    files = {f.get("filename"): Path(f.get("localPath") or "") for f in doc.get("created_files") or []}
+    for name in ("provenance.json", "provenance.md"):
+        if name not in files or not files[name].is_file():
+            raise Refusal("PROVENANCE_DIFFERS", f"{name} is not attached")
+    try:
+        stored = json.loads(files["provenance.json"].read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        raise Refusal("PROVENANCE_DIFFERS", "provenance.json is not JSON") from None
+    # "This run" is the run checking the files, never what the file says of itself.
+    this_run = made_in(ctx)
+    if stored.get("this_run") != this_run:
+        raise Refusal("PROVENANCE_DIFFERS", f"provenance.json was made in {stored.get('this_run')}, not in this run "
+                      f"{this_run}: build the artifacts again in this run")
+    others = [n for n in files if n not in ("provenance.json", "provenance.md")]
+    listed = [r.get("file") for r in stored.get("rows") or []]
+    if sorted(listed) != sorted(others):
+        raise Refusal("PROVENANCE_DIFFERS", f"the rows name {sorted(listed)}, the files are {sorted(others)}")
+    items = [(r["file"], r.get("asset")) for r in stored.get("rows") or []]
+    rows = provenance_rows(ctx, items, this_run)
+    for r in rows:
+        if r.get("sha256") and measure.sha256(files[r["file"]]) != r["sha256"]:
+            raise Refusal("PROVENANCE_DIFFERS", f"{r['file']} is not the file its record names")
+    if files["provenance.json"].read_text(encoding="utf-8") != provenance.render_json(rows, this_run):
+        raise Refusal("PROVENANCE_DIFFERS", "provenance.json is not what the records give")
+    if files["provenance.md"].read_text(encoding="utf-8") != provenance.render_md(rows):
+        raise Refusal("PROVENANCE_DIFFERS", "provenance.md is not what the records give")
+    return {"verified": True, "rows": len(rows)}
+
+
 # ── entry ──────────────────────────────────────────────────────────────────────────────────────────
 
 class Parser(argparse.ArgumentParser):
@@ -1167,9 +3248,10 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_check)
     s = sub.add_parser("offer"); s.add_argument("--subject", action="append", default=[])
     s.add_argument("--dest"); s.add_argument("--policy", choices=sorted(policy.KEYS))
-    s.add_argument("--choices"); s.add_argument("--text")
+    s.add_argument("--choices"); s.add_argument("--text"); s.add_argument("--legacy-covers", action="store_true")
     s.set_defaults(fn=cmd_offer)
     s = sub.add_parser("await"); s.add_argument("--offer", required=True)
+    s.add_argument("--per-subject", action="store_true")
     s.add_argument("--timeout", type=int, default=600); s.set_defaults(fn=cmd_await)
     s = sub.add_parser("fit"); g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--asset"); g.add_argument("--file"); s.add_argument("--role"); s.add_argument("--dest")
@@ -1184,7 +3266,34 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--stage", choices=records.STAGES); s.add_argument("--data-file"); s.set_defaults(fn=cmd_record)
     s = sub.add_parser("stage"); s.add_argument("--dest", required=True); s.add_argument("--asset", required=True)
     s.add_argument("--out", required=True); s.set_defaults(fn=cmd_stage)
-    s = sub.add_parser("adopt"); s.set_defaults(fn=cmd_adopt)
+    s = sub.add_parser("adopt"); s.add_argument("--dry-run", action="store_true"); s.set_defaults(fn=cmd_adopt)
+    s = sub.add_parser("legacy-covers"); s.add_argument("action", choices=["status", "apply"])
+    s.set_defaults(fn=cmd_legacy_covers)
+    s = sub.add_parser("exposure"); s.add_argument("--fresh-for", choices=sorted(exposure.ACTS))
+    s.set_defaults(fn=cmd_exposure)
+    s = sub.add_parser("scan"); s.add_argument("part", choices=["begin", "end", "youtube", "distrokid"])
+    s.add_argument("--dry-run", action="store_true"); s.add_argument("--answers")
+    s.add_argument("--wait", type=float, default=300); s.add_argument("--poll", type=float, default=5)
+    s.add_argument("--profile-template-id"); s.add_argument("--channels-file"); s.add_argument("--uploads-file")
+    s.add_argument("--records-py"); s.add_argument("--failed", metavar="REASON")
+    s.add_argument("--list-file", action="append", default=[]); s.add_argument("--release-file")
+    s.set_defaults(fn=cmd_scan)
+    s = sub.add_parser("ensure-release"); s.set_defaults(fn=cmd_ensure_release)
+    s = sub.add_parser("distrokid-page"); s.add_argument("--kind", choices=["list", "release"], required=True)
+    s.add_argument("--file", action="append", required=True); s.add_argument("--artist", required=True)
+    s.add_argument("--today"); s.set_defaults(fn=cmd_distrokid_page)
+    s = sub.add_parser("match-distrokid"); s.add_argument("--list-file", action="append", required=True)
+    s.add_argument("--title", required=True); s.add_argument("--artist", required=True)
+    s.set_defaults(fn=cmd_match_distrokid)
+    s = sub.add_parser("story-plan"); s.add_argument("--profile-template-id", required=True)
+    s.add_argument("--now"); s.add_argument("--answers"); s.add_argument("--slots")
+    s.set_defaults(fn=cmd_story_plan)
+    s = sub.add_parser("publish-plan"); s.add_argument("--profile-template-id", required=True); s.add_argument("--now")
+    s.set_defaults(fn=cmd_publish_plan)
+    s = sub.add_parser("artifacts"); s.add_argument("--asset", action="append", default=[])
+    s.add_argument("--file", action="append", default=[]); s.add_argument("--summary-file")
+    s.add_argument("--out", required=True); s.set_defaults(fn=cmd_artifacts)
+    s = sub.add_parser("verify-artifacts"); s.add_argument("file"); s.set_defaults(fn=cmd_verify_artifacts)
     s = sub.add_parser("get"); s.add_argument("key"); s.set_defaults(fn=cmd_get)
     s = sub.add_parser("query"); s.add_argument("prefix"); s.set_defaults(fn=cmd_query)
     s = sub.add_parser("validate"); s.add_argument("key"); s.set_defaults(fn=cmd_get)

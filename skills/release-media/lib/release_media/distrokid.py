@@ -1,0 +1,278 @@
+"""The distributor's two pages, read from captured text: My Music, and one release's page.
+
+Only these two pages are read, by navigation; nothing on them is pressed or changed. A page arrives as
+the capture of `references/distrokid-capture.js` (`{url, status, text, rows, has_next}`): the page's
+visible text, and for every link that carries an `albumuuid`, the text of the largest block around it
+that holds no other release, so a row is found whatever the layout.
+
+What the reader proves before "not listed" (CONTRACT.md, "What is already out"): the page is the
+signed-in account's (its artist name is on it, and it is neither a sign-in page nor an error page),
+and the list is whole: its stated count equals the rows read, or it has no rows and says so in its own
+words. The count is read only from the text the capture finds at the list's own element (`count_text`),
+in a line that is nothing but DistroKid's count wording with the list's noun, never from a number
+anywhere on the page ("You have 0 unread messages" is not a count of releases). No count is no proof, whatever the paging shows (a "Load more" list, an infinite scroll and a
+list still rendering look like a last page). Anything else is "not verified" with its reason, which is
+never read as "not listed".
+
+A state is read only from the page's status (the capture's `status_text`) or from short lines next to
+the release date, never from words anywhere on the page (help text and banners say "rejected" too); a
+listing whose state is not shown is `unknown`, still listed and so still out.
+
+The words a state is read from are DistroKid's as far as they are known without its help pages (they
+refuse automated reading); the dry scan confirms them on the live pages before any write is enabled.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+from typing import Any
+
+STATES = ("live", "scheduled", "in_review", "processing", "needs_fix", "rejected", "taken_down", "unknown")
+# A state the distributor allows no pitch in: a live song is no longer eligible, the others are not
+# releasable until the owner acts on the distributor's site.
+NO_PITCH = ("live", "needs_fix", "rejected", "taken_down")
+ALBUM = re.compile(r"albumuuid=([A-Za-z0-9-]{8,64})")
+SIGNED_OUT = re.compile(r"\b(?:sign in|log in|forgot (?:your )?password|create (?:an )?account)\b", re.I)
+SIGNED_IN = re.compile(r"\b(?:sign out|log out)\b", re.I)
+ERROR = re.compile(r"\b(?:403|forbidden|access denied|just a moment|too many requests|page not found|"
+                   r"something went wrong|internal server error)\b", re.I)
+SIGN_IN_URL = re.compile(r"/(?:signin|login|sign-in|log-in)\b", re.I)
+# DistroKid's words for the list's count and for an empty list, as far as they are known without its help
+# pages. A line of `count_text` counts only when it is wholly this wording, with the list's noun.
+COUNT_WORDS = re.compile(r"^\W*(?:you have|showing \d+\s*[-–]\s*\d+ of|total:?)\s*(\d+)\s+(?:releases?|albums?|"
+                         r"singles?)\W*$", re.I)
+# Until the dry scan has read this wording on the live My Music page (its `count_text` and the empty list's
+# words), it is a guess, and a guess never proves a list whole: every read is "not verified" while this is
+# False. The commit that sets it names the dry scan's evidence.
+WORDING = {"confirmed": False, "count": COUNT_WORDS.pattern, "empty": None}
+# Order matters: a page that says it was taken down also shows its old release date.
+STATE_WORDS = (
+    ("taken_down", re.compile(r"\b(?:taken down|removed from (?:all )?stores|takedown complete)\b", re.I)),
+    ("rejected", re.compile(r"\b(?:rejected|denied by|was not approved)\b", re.I)),
+    ("needs_fix", re.compile(r"\b(?:action required|needs? (?:your )?attention|please fix|needs? fix)\b", re.I)),
+    ("in_review", re.compile(r"\b(?:in review|pending review|awaiting review|under review)\b", re.I)),
+    ("processing", re.compile(r"\bprocessing\b", re.I)),
+    ("scheduled", re.compile(r"\b(?:upcoming|scheduled)\b", re.I)),
+    ("live", re.compile(r"\b(?:live|in stores|delivered)\b", re.I)),
+)
+# The page's own words for an account with no releases: the only way zero rows is a whole list.
+EMPTY = re.compile(r"\b(?:you haven'?t uploaded|no releases yet|you have no releases|nothing uploaded yet)\b", re.I)
+NEAR_DATE_LINES = 4   # lines either side of the release date a state may be read from
+SHORT_LINE_WORDS = 8  # a longer line is a sentence (help text), not a status
+CREDIT = re.compile(r"\b(?:feat|ft|featuring)\b\.?", re.I)
+VERSION_WORDS = {"remix", "acoustic", "sped", "slowed", "live", "instrumental", "version", "edit", "remaster",
+                 "remastered", "extended", "radio", "demo", "mix", "reverb", "nightcore", "karaoke", "cover"}
+MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
+                                      "dec"), start=1)}
+
+
+def tokens(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", (text or "").casefold())
+
+
+def _has_run(haystack: list[str], needle: list[str]) -> bool:
+    n = len(needle)
+    return n > 0 and any(haystack[i:i + n] == needle for i in range(len(haystack) - n + 1))
+
+
+def parse_date(text: str) -> str | None:
+    """An ISO day from the forms the page may use: 2026-02-27, February 27, 2026, Feb 27 2026, 02/27/2026."""
+    text = text.strip()
+    if m := re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", text):
+        y, mo, d = map(int, m.groups())
+    elif m := re.search(r"\b([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b", text):
+        mo = MONTHS.get(m.group(1).lower())
+        if mo is None:
+            return None
+        d, y = int(m.group(2)), int(m.group(3))
+    elif m := re.search(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", text):
+        mo, d, y = map(int, m.groups())
+    else:
+        return None
+    try:
+        return date(y, mo, d).isoformat()
+    except ValueError:
+        return None
+
+
+def _labelled(text: str, label: str) -> str | None:
+    m = re.search(rf"(?im)^\s*{label}\s*:?\s*(.+)$", text)
+    return m.group(1).strip() if m else None
+
+
+def _near_date(text: str) -> str:
+    """The short lines around the release date: where a release page shows its status."""
+    lines = text.splitlines()
+    at = next((i for i, line in enumerate(lines) if re.search(r"(?i)release date", line)), None)
+    if at is None:
+        return ""
+    near = lines[max(0, at - NEAR_DATE_LINES):at + NEAR_DATE_LINES + 1]
+    return "\n".join(line for line in near if len(line.split()) <= SHORT_LINE_WORDS)
+
+
+def signed_in(page: dict[str, Any], artist: str) -> str | None:
+    """Why this page is not the signed-in account's own, or None when it is."""
+    text = str(page.get("text") or "")
+    status = page.get("status")
+    if isinstance(status, int) and status >= 400:
+        return f"the page answered HTTP {status}"
+    if SIGN_IN_URL.search(str(page.get("url") or "")):
+        return "the page is the sign-in page (signed out)"
+    if ERROR.search(text):
+        return f"the page is an error page ({ERROR.search(text).group(0)})"
+    if SIGNED_OUT.search(text) and not SIGNED_IN.search(text):
+        return "the page asks to sign in (signed out)"
+    if not _has_run(tokens(text), tokens(artist)):
+        return f"the account's artist {artist!r} is not on the page, so it is not proof of the signed-in account"
+    return None
+
+
+def signed_out(page: dict[str, Any]) -> bool:
+    """The page is the sign-in page, or asks to sign in: the one failure a new session fixes.
+
+    An error page, a challenge page or a page without the artist is not read either, but a sign-in
+    request would not fix it, and would spend the account's one request of the half day.
+    """
+    text = str(page.get("text") or "")
+    return bool(SIGN_IN_URL.search(str(page.get("url") or "")) or (SIGNED_OUT.search(text) and not SIGNED_IN.search(text)))
+
+
+def row_of(raw: dict[str, Any]) -> dict[str, Any] | None:
+    m = ALBUM.search(str(raw.get("href") or ""))
+    if not m:
+        return None
+    text = str(raw.get("text") or "")
+    title = str(raw.get("link_text") or "").strip() or (text.strip().splitlines() or [""])[0]
+    return {"albumuuid": m.group(1), "title": title, "text": text}
+
+
+def _stated(count_text: str) -> int | None:
+    for line in count_text.splitlines():
+        if m := COUNT_WORDS.match(line.strip()):
+            return int(m.group(1))
+    return None
+
+
+def read_list(pages: list[dict[str, Any]], artist: str) -> dict[str, Any]:
+    """My Music, page by page → {verified, reason, rows, stated, count_text, readable}.
+
+    `readable`: every page is the signed-in account's, so its rows are the account's releases even when
+    the list is not proven whole (a lone entry of the song is then still its listing; only "absent" needs
+    the whole list).
+    """
+    if not pages:
+        return {"verified": False, "reason": "no page was read", "rows": [], "stated": None, "count_text": "",
+                "readable": False}
+    rows: list[dict[str, Any]] = []
+    stated = None
+    count_text = ""
+    for n, p in enumerate(pages, start=1):
+        why = signed_in(p, artist)
+        if why:
+            return {"verified": False, "reason": f"page {n}: {why}", "rows": [], "stated": None, "count_text": "",
+                    "readable": False}
+        text = str(p.get("count_text") or "")
+        count_text = count_text or text
+        if stated is None:
+            stated = _stated(text)
+        for raw in p.get("rows") or []:
+            r = row_of(raw)
+            if r and all(x["albumuuid"] != r["albumuuid"] for x in rows):
+                rows.append(r)
+
+    def out(verified: bool, reason: str | None) -> dict[str, Any]:
+        return {"verified": verified, "reason": reason, "rows": rows, "stated": stated, "count_text": count_text,
+                "readable": True}
+
+    empty_said = not rows and any(EMPTY.search(str(p.get("text") or "")) for p in pages)
+    if stated is not None and stated != len(rows):
+        return out(False, f"the list states {stated} releases and {len(rows)} were read: the list is not whole")
+    if stated is None and not empty_said:
+        return out(False, f"no release count was found at the list and {len(rows)} rows were read: without a "
+                   "stated count the list is not proof of being whole")
+    if not rows and not empty_said:
+        return out(False, "the list states 0 releases but the page does not say it is empty in its own words")
+    if not WORDING.get("confirmed"):
+        return out(False, "DistroKid's count and empty-list wording is not confirmed on the live page yet: the "
+                   "dry scan confirms it (lib/release_media/distrokid.py, WORDING) before a read proves a list whole")
+    return {**out(True, None), "stated": len(rows) if stated is None else stated}
+
+
+def _version_suffix(title_tokens: list[str], raw_title: str) -> bool:
+    if re.search(r"[(\[]\s*(?:19|20)\d{2}\s*[)\]]", raw_title):
+        return True
+    return bool(set(title_tokens) & VERSION_WORDS)
+
+
+def match(title: str, artist: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Which entry is the song: listed (exactly one, by the artist, nothing else in its title), absent, or ask."""
+    song = tokens(title)
+    # The row's whole text counts too: a row's title is often not its first link's text (the artwork's
+    # link has none), and "absent" must mean the song's words are nowhere in the list.
+    candidates = [r for r in rows if _has_run(tokens(r["title"]), song) or _has_run(tokens(r["text"]), song)]
+    if not candidates:
+        return {"result": "absent", "entry": None, "candidates": [], "reasons": []}
+    reasons: list[str] = []
+    clean = []
+    for r in candidates:
+        why = []
+        if not _has_run(tokens(r["title"]), song):
+            why.append(f"title: the song's words are in this entry's text but its title reads {r['title']!r}")
+            reasons += why
+            continue
+        if not _has_run(tokens(r["text"]), tokens(artist)):
+            why.append(f"artist: {r['title']!r} is not shown as {artist!r} (another artist or an alias)")
+        if CREDIT.search(r["title"]) or CREDIT.search(r["text"]):
+            why.append(f"credit: {r['title']!r} credits another artist")
+        rest = [t for t in tokens(r["title"]) if t not in song]
+        if _version_suffix(rest, r["title"]):
+            why.append(f"version: {r['title']!r} is a version of the song")
+        elif rest and not CREDIT.search(r["title"]):
+            why.append(f"words: {r['title']!r} has words the song's title does not")
+        reasons += why
+        if not why:
+            clean.append(r)
+    if len(candidates) == 1 and clean:
+        return {"result": "listed", "entry": clean[0], "candidates": candidates, "reasons": []}
+    if len(candidates) > 1:
+        reasons.append(f"{len(candidates)} entries could be {title!r}")
+    return {"result": "ask", "entry": None, "candidates": candidates, "reasons": reasons}
+
+
+def read_release(page: dict[str, Any], artist: str, today: str) -> dict[str, Any]:
+    """One release's page → {verified, reason, state, release_date, upload_date, upc, isrc, stores, albumuuid}."""
+    why = signed_in(page, artist)
+    if why:
+        return {"verified": False, "reason": why}
+    text = str(page.get("text") or "")
+    m = ALBUM.search(str(page.get("url") or ""))
+    released = parse_date(_labelled(text, r"release date") or "")
+    if not released:
+        return {"verified": False, "reason": "the page shows no release date: it is not a release page"}
+    upc = _labelled(text, "UPC")
+    isrc = _labelled(text, "ISRC")
+    upc = upc if upc and re.fullmatch(r"\d{12,14}", upc) else None
+    isrc = isrc.upper() if isrc and re.fullmatch(r"[A-Za-z]{2}[A-Za-z0-9]{3}\d{7}", isrc) else None
+    status_text = page.get("status_text")
+    scope = str(status_text) if isinstance(status_text, str) and status_text.strip() else _near_date(text)
+    named = [name for name, rx in STATE_WORDS if rx.search(scope)]
+    if not named:
+        state = "unknown"  # no state shown: listed, so out, and nothing guessed from the date or the codes
+    elif len(named) > 1 and isinstance(status_text, str) and status_text.strip():
+        # The status elements name several states (a store's "Rejected" beside the release's "Live"):
+        # which is the release's is not known, so it is not guessed. Still listed, so out.
+        state = "unknown"
+    else:
+        state = named[0]
+    stores = re.search(r"\b(\d+)\s+stores?\b", text, re.I)
+    store_release = None
+    if re.search(r"\bsame (?:moment|time) worldwide\b|\bworldwide at the same\b", text, re.I):
+        store_release = "worldwide"
+    elif re.search(r"\bmidnight local\b|\blocal (?:release )?time\b", text, re.I):
+        store_release = "local"
+    return {"verified": True, "reason": None, "state": state, "release_date": released,
+            "upload_date": parse_date(_labelled(text, r"(?:uploaded|submitted)(?: on)?") or ""),
+            "upc": upc, "isrc": isrc, "stores": int(stores.group(1)) if stores else None,
+            "store_release": store_release, "albumuuid": m.group(1) if m else None}
+

@@ -19,12 +19,25 @@ ORIGINS = ("generated", "upscaled", "resampled", "overlaid", "rendered", "legacy
 STATES = ("candidate", "approved", "replaced")  # replaced: an approved file kept when an upscale took its place
 STAGES = ("concept", "select-1x1", "16x9", "9x16", "preview", "finalize", "done")
 HANDOFF_RESULTS = ("ok", "upscaled", "re-rendered", "refused")
-ACTIONS = ("upscale", "regenerate", "approve", "keep", "stop", "resample", "use-model", "use-option")
+ACTIONS = ("upscale", "regenerate", "approve", "keep", "stop", "resample", "use-model", "use-option",
+           # The scan's questions: is this upload the song's, none of them is, is this Short a story
+           # Short, is this distributor entry the song; and the story Shorts' slots, confirmed or not.
+           "is-song", "not-song", "none-of-these", "is-story", "not-story", "is-entry", "confirm-slots",
+           "other-dates",
+           # Which title is the song's, when the instance's name, Task 1's and the record's disagree.
+           "is-title")
+DISTRIBUTOR = ("live", "scheduled", "in_review", "processing", "needs_fix", "rejected", "taken_down", "unknown",
+               "absent", "not verified")
+LEGACY_ANSWERS = ("keep", "upscale", "regenerate")
 POLICY_KINDS = ("image", "music", "video")
 # Roles a model generates and the owner approves; every other role is made from approved assets.
 GENERATED_ROLES = ("cover-1x1-clean", "cover-16x9", "cover-9x16", "cover-9x16-preview", "scene-a", "scene-b",
                    "clip-scene-a", "clip-scene-b", "audio-final-1", "audio-final-2")
 KEY = re.compile(r"^(asset|progress|offer|handoff|policy):([^:]+):([^:]+)(?::(\d+))?$")
+# One record per release: what the platforms showed, and the owner's answers about old covers.
+RELEASE_KEY = re.compile(r"^(publish-scan|legacy-covers):([0-9a-f-]{36})$")
+# One record per account, across every release: when its owner was last asked to sign in again.
+ACCOUNT_KEY = re.compile(r"^(session-request):([A-Z0-9_]+)$")
 
 
 def now_iso() -> str:
@@ -36,6 +49,8 @@ def asset_key(spec: str, role: str, n: int | None = None) -> str:
 
 
 def parse_key(key: str) -> tuple[str, str, str, int | None]:
+    if m := RELEASE_KEY.match(key) or ACCOUNT_KEY.match(key):
+        return m.group(1), m.group(2), "", None
     m = KEY.match(key)
     if not m:
         raise Refusal("RECORD_KEY", f"{key!r} is not a key of this contract")
@@ -77,8 +92,10 @@ def problems(kind: str, rec: dict[str, Any]) -> list[str]:
             out += _need(rec, "method")
         if origin == "legacy":
             out += _need(rec, "legacy_note")
-        elif rec.get("below_floor"):
-            out.append("only a legacy asset may be below its floor")
+        # A legacy file is recorded approved only when it passes its role's check, so no record is
+        # below its floor any more (this replaces the `below_floor` mark and its hand-off refusal).
+        if rec.get("below_floor"):
+            out.append("no asset is recorded below its floor")
         if rec.get("state") == "approved":
             out += _need(rec, "approved_at")
     elif kind == "progress":
@@ -86,11 +103,35 @@ def problems(kind: str, rec: dict[str, Any]) -> list[str]:
             out.append(f"unknown stage {rec.get('stage')!r}")
         if not isinstance(rec.get("approved", {}), dict):
             out.append("approved is not a map")
+        if not isinstance(rec.get("legacy_report", []), list):
+            out.append("legacy_report is not a list")
+    elif kind == "publish-scan":
+        if not isinstance(rec.get("generation"), int) or rec["generation"] < 0:
+            out.append("generation is not a count")
+        yt = rec.get("youtube")
+        if yt is not None and (not isinstance(yt, dict) or not isinstance(yt.get("verified"), bool)
+                               or not yt.get("as_of")):
+            out.append("youtube is not {verified, as_of, …}")
+        dk = rec.get("distrokid")
+        if dk is not None and (not isinstance(dk, dict) or dk.get("state") not in DISTRIBUTOR or not dk.get("as_of")):
+            out.append(f"distrokid is not {{state, as_of, …}} with a state of {', '.join(DISTRIBUTOR)}")
+    elif kind == "legacy-covers":
+        roles = rec.get("roles")
+        if not isinstance(roles, dict):
+            out.append("roles is not a map")
+        for name, ans in (roles or {}).items():
+            if name not in ROLES or not isinstance(ans, dict) or ans.get("action") not in LEGACY_ANSWERS \
+                    or not ans.get("offer"):
+                out.append(f"the answer for {name} is not {{action, offer, …}}")
+        if not isinstance(rec.get("offers", []), list):
+            out.append("offers is not a list")
     elif kind == "offer":
         out += _need(rec, "subject", "choices", "offered_at", "id")
         for c in rec.get("choices") or []:
             if not isinstance(c, dict) or not c.get("label") or c.get("action") not in ACTIONS:
                 out.append(f"a choice is not {{label, action}}: {c!r}")
+    elif kind == "session-request":
+        out += _need(rec, "requested_at", "domain")
     elif kind == "policy":
         out += _need(rec, "medium", "text", "offer")
         if rec.get("medium") not in POLICY_KINDS:

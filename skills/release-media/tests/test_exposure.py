@@ -1,0 +1,231 @@
+"""`cmr.py exposure`: one answer to "is this release out", for every step.
+
+Why these tests. Six checks asked the question six ways, and each took a missing record for "not out".
+Records began after the first releases, so only a read of the platforms says a release is not out;
+until both are read the answer is "not verified", which refuses an act instead of permitting it. Any
+public video, any scheduled video and any listing on the distributor, whatever its state, is out. An
+act that cannot be undone (a regeneration, an upscale, an upload, a submit, scheduling story Shorts)
+needs a read made in the same run.
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from release_media import exposure  # noqa: E402
+from release_media.common import Refusal  # noqa: E402
+from test_release_media import SPEC, RunCase  # noqa: E402
+
+RUN = "2026-12-09T10:00:00.000Z"
+LATER = "2026-12-09T10:05:00.000Z"
+EARLIER = "2026-12-08T10:00:00.000Z"
+YT_EMPTY = {"verified": True, "as_of": LATER, "public": [], "scheduled": [], "private": []}
+DK_ABSENT = {"state": "absent", "as_of": LATER, "title_tokens": []}
+
+
+def ex(youtube=None, distrokid=None, publishes=(), release=None, **kw) -> dict:
+    scan = {k: v for k, v in (("youtube", youtube), ("distrokid", distrokid)) if v is not None}
+    return exposure.compute(scan or None, list(publishes), release, run_started=RUN, **kw)
+
+
+
+class Submit(unittest.TestCase):
+    """A submit asks "is it on the distributor", which only the distributor answers (review 3, H1): a public
+    video never stands in for it, and a song public on the channel and absent on the distributor is the
+    owner's question, never a silent pass."""
+
+    PUBLIC = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "long", "published_at": EARLIER}]}
+
+    def test_a_public_video_with_the_distributor_unread_refuses_the_submit(self):
+        with self.assertRaises(Refusal) as e:
+            ex(self.PUBLIC, {"state": "not verified", "reason": "signed out", "as_of": LATER}, fresh_for="submit")
+        self.assertEqual(e.exception.code, "EXPOSURE_NOT_VERIFIED")
+
+    def test_youtube_done_and_the_distributor_absent_is_put_to_the_owner(self):
+        got = ex(self.PUBLIC, DK_ABSENT, fresh_for="submit")
+        self.assertEqual((got["out"], got["submit"]), (True, "ask"))
+
+    def test_absent_everywhere_is_submitted(self):
+        self.assertEqual(ex(YT_EMPTY, DK_ABSENT, fresh_for="submit")["submit"], "submit")
+
+    def test_listed_in_any_state_is_already_released(self):
+        got = ex(None, {"state": "in_review", "as_of": LATER, "release_date": "2027-01-15"}, fresh_for="submit")
+        self.assertEqual(got["submit"], "listed")
+
+
+class Upload(unittest.TestCase):
+    """The upload's "already out" counts only this release's full video (the owner's rule): a song listed on
+    the distributor, or with Shorts on the channel, still gets its full video uploaded."""
+
+    def test_a_listed_song_without_its_full_video_is_uploaded(self):
+        got = ex(YT_EMPTY, {"state": "live", "as_of": LATER, "release_date": "2026-11-01"}, fresh_for="upload")
+        self.assertEqual((got["out"], got["upload"]), (True, "upload"))
+
+    def test_shorts_alone_do_not_stop_the_full_videos_upload(self):
+        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "short", "published_at": EARLIER}]}
+        self.assertEqual(ex(yt, DK_ABSENT, fresh_for="upload")["upload"], "upload")
+
+    def test_a_full_video_public_or_scheduled_is_out(self):
+        for yt in ({**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "long", "published_at": EARLIER}]},
+                   {**YT_EMPTY, "scheduled": [{"video_id": "aaaaaaaaaa2", "format": "long",
+                                               "publish_at": "2027-01-15T15:00:00Z"}]}):
+            self.assertEqual(ex(yt, DK_ABSENT, fresh_for="upload")["upload"], "full-out")
+
+class BoundTitle(unittest.TestCase):
+    """With the title bound (review 3, H5, M6), a part read under another title is not verified, with or
+    without a release record, the channel's part as the distributor's."""
+
+    def test_parts_read_under_another_title_are_not_verified_without_a_record(self):
+        yt = {**YT_EMPTY, "title_tokens": ["working", "title"]}
+        dk = {**DK_ABSENT, "title_tokens": ["working", "title"]}
+        got = ex(yt, dk, title="Night Bus")
+        self.assertEqual((got["out"], got["verified"]["youtube"], got["verified"]["distrokid"]),
+                         ("not verified", False, False))
+
+    def test_a_channel_part_without_its_title_is_not_verified_once_the_title_is_bound(self):
+        self.assertFalse(ex(YT_EMPTY, {**DK_ABSENT, "title_tokens": ["night", "bus"]},
+                            title="Night Bus")["verified"]["youtube"])
+
+    def test_parts_read_under_the_bound_title_are_verified(self):
+        got = ex({**YT_EMPTY, "title_tokens": ["night", "bus"]}, {**DK_ABSENT, "title_tokens": ["night", "bus"]},
+                 title="Night Bus")
+        self.assertIs(got["out"], False)
+
+class Rules(unittest.TestCase):
+    def test_nothing_read_is_not_verified_never_not_out(self):
+        got = ex()
+        self.assertEqual((got["out"], got["verified"]["youtube"], got["verified"]["distrokid"]),
+                         ("not verified", False, False))
+        self.assertEqual(got["distrokid"], {"state": "not verified"})
+
+    def test_both_parts_read_and_empty_is_the_only_not_out(self):
+        self.assertIs(ex(YT_EMPTY, DK_ABSENT)["out"], False)
+        self.assertEqual(ex(YT_EMPTY)["out"], "not verified")
+        self.assertEqual(ex(None, DK_ABSENT)["out"], "not verified")
+        self.assertEqual(ex(YT_EMPTY, {"state": "not verified", "reason": "signed out", "as_of": LATER})["out"],
+                         "not verified")
+
+    def test_a_public_video_is_out(self):
+        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "long", "published_at": EARLIER}]}
+        got = ex(yt, None)
+        self.assertEqual((got["out"], got["public"][0]["video_id"]), (True, "aaaaaaaaaa1"))
+
+    def test_a_scheduled_video_is_out(self):
+        yt = {**YT_EMPTY, "scheduled": [{"video_id": "aaaaaaaaaa2", "publish_at": "2026-12-20T00:00:00Z"}]}
+        got = ex(yt, DK_ABSENT)
+        self.assertEqual((got["out"], got["scheduled"][0]["video_id"]), (True, "aaaaaaaaaa2"))
+
+    def test_any_listing_on_the_distributor_is_out_whatever_its_state(self):
+        for state in ("live", "scheduled", "in_review", "processing", "needs_fix", "rejected", "taken_down",
+                      "unknown"):
+            got = ex(None, {"state": state, "as_of": LATER, "albumuuid": "A1A1A1A1", "release_date": "2026-02-27"})
+            self.assertEqual((got["out"], got["distrokid"]["state"]), (True, state), state)
+
+    def test_a_record_of_a_publication_is_a_fact_even_without_a_scan(self):
+        got = ex(publishes=[{"video_id": "aaaaaaaaaa3", "format": "short", "published_at": EARLIER,
+                             "release": SPEC}])
+        self.assertEqual((got["out"], [p["video_id"] for p in got["public"]]), (True, ["aaaaaaaaaa3"]))
+        got = ex(release={"spec": SPEC, "status": "committed", "date": "2026-02-27", "distributor_state": "live",
+                          "albumuuid": "A1A1A1A1"})
+        self.assertIs(got["out"], True)
+
+
+class Freshness(unittest.TestCase):
+    def test_an_act_needs_the_parts_it_depends_on_read_in_this_run(self):
+        stale_yt = {**YT_EMPTY, "as_of": EARLIER}
+        for act, yt, dk in (("regenerate", stale_yt, DK_ABSENT), ("upscale", YT_EMPTY, {**DK_ABSENT, "as_of": EARLIER}),
+                            ("upload", stale_yt, DK_ABSENT), ("story-shorts", stale_yt, DK_ABSENT),
+                            ("submit", YT_EMPTY, {**DK_ABSENT, "as_of": EARLIER})):
+            with self.assertRaises(Refusal, msg=act) as e:
+                ex(yt, dk, fresh_for=act)
+            self.assertEqual(e.exception.code, "SCAN_STALE", act)
+        self.assertIs(ex(YT_EMPTY, DK_ABSENT, fresh_for="regenerate")["out"], False)
+        # A submit depends on the distributor only.
+        self.assertEqual(ex(stale_yt, DK_ABSENT, fresh_for="submit")["distrokid"]["state"], "absent")
+
+    def test_not_verified_refuses_an_act(self):
+        with self.assertRaises(Refusal) as e:
+            ex(YT_EMPTY, None, fresh_for="regenerate")
+        self.assertEqual(e.exception.code, "EXPOSURE_NOT_VERIFIED")
+        self.assertIn("Create cover images", str(e.exception))
+
+    def test_an_upload_or_story_shorts_need_the_channel_read_in_this_run_even_when_the_distributor_is_live(self):
+        # DistroKid saying "live" makes the release out, but the upload's and the Shorts' own question is
+        # what is on the channel: without that read an existing video is uploaded again.
+        live = {"state": "live", "as_of": LATER, "title_tokens": [], "release_date": "2026-02-27"}
+        for act in ("upload", "story-shorts"):
+            with self.assertRaises(Refusal, msg=act) as e:
+                ex(None, live, fresh_for=act)
+            self.assertEqual(e.exception.code, "EXPOSURE_NOT_VERIFIED", act)
+            with self.assertRaises(Refusal, msg=act) as e:
+                ex({**YT_EMPTY, "as_of": EARLIER}, live, fresh_for=act)
+            self.assertEqual(e.exception.code, "SCAN_STALE", act)
+            self.assertIs(ex(YT_EMPTY, live, fresh_for=act)["out"], True)
+        # A cover act on a live release is refused for being out, which needs no channel read.
+        self.assertIs(ex(None, live, fresh_for="regenerate")["out"], True)
+
+    def test_an_unknown_act_is_refused(self):
+        with self.assertRaises(Refusal):
+            ex(YT_EMPTY, DK_ABSENT, fresh_for="sing")
+
+
+class Command(RunCase):
+    def test_the_command_answers_from_the_records(self):
+        r = self.run_()
+        code, out = r.cmr("exposure")
+        self.assertEqual((code, out["out"]), (0, "not verified"))
+        r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": YT_EMPTY, "distrokid": DK_ABSENT, "generation": 1})
+        r.put("publish:aaaaaaaaaa4", {"video_id": "aaaaaaaaaa4", "release": SPEC, "format": "long",
+                                      "published_at": EARLIER, "title": "Night Bus", "source": "x"})
+        code, out = r.cmr("exposure")
+        self.assertEqual((code, out["out"], out["public"][0]["video_id"]), (0, True, "aaaaaaaaaa4"))
+
+    def test_fresh_for_refuses_a_read_older_than_the_run(self):
+        r = self.run_()
+        bound = {"title_tokens": ["night", "bus"]}  # read under the release's title, long ago
+        r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": {**YT_EMPTY, "as_of": EARLIER, **bound},
+                                       "distrokid": {**DK_ABSENT, "as_of": EARLIER, **bound}, "generation": 1})
+        code, out = r.cmr("exposure", "--fresh-for", "upload")
+        self.assertEqual((code, out["code"]), (2, "SCAN_STALE"))
+
+
+class TitleBound(unittest.TestCase):
+    def test_absent_under_another_title_is_no_read_and_a_listing_under_it_stays_out(self):
+        release = {"title": "Night Bus"}
+        got = ex(YT_EMPTY, {**DK_ABSENT, "title_tokens": ["working", "title"]}, release=release)
+        self.assertEqual((got["out"], got["verified"]["distrokid"]), ("not verified", False))
+        got = ex(YT_EMPTY, {"state": "absent", "as_of": LATER}, release=release)  # no title said: unread
+        self.assertEqual(got["out"], "not verified")
+        got = ex(YT_EMPTY, {"state": "live", "as_of": LATER, "title_tokens": ["working", "title"],
+                            "albumuuid": "A1A1A1A1", "release_date": "2026-02-27"}, release=release)
+        self.assertIs(got["out"], True)
+        self.assertIs(ex(YT_EMPTY, {**DK_ABSENT, "title_tokens": ["night", "bus"]}, release=release)["out"], False)
+
+
+class TimestampForms(unittest.TestCase):
+    """A chat's time may carry microseconds and +00:00, the tool's milliseconds and Z: the instant decides."""
+
+    def test_a_read_a_microsecond_before_the_run_is_stale_whatever_its_form(self):
+        answer = exposure.compute({"youtube": {**YT_EMPTY, "as_of": "2026-12-09T10:00:00.500Z"},
+                                   "distrokid": {**DK_ABSENT, "as_of": "2026-12-09T10:00:00.500Z",
+                                                 "title_tokens": ["night", "bus"]}},
+                                  [], {"title": "Night Bus"}, run_started="2026-12-09T10:00:00.500001+00:00")
+        with self.assertRaises(Refusal) as got:
+            exposure.check_fresh(answer, "upload", "2026-12-09T10:00:00.500001+00:00")
+        self.assertEqual(got.exception.code, "SCAN_STALE")
+
+    def test_a_press_a_microsecond_after_the_offer_counts(self):
+        from release_media import chat
+        offer = {"id": "ab12", "offered_at": "2026-12-09T10:00:00.500Z",
+                 "choices": [{"label": "Yes · ab12", "action": "yes", "subject": "*"}]}
+        got = chat.first_presses(offer, [{"text": "Yes · ab12", "at": "2026-12-09T10:00:00.500001+00:00"}])
+        self.assertEqual(got["answers"]["*"]["action"], "yes")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -47,6 +47,8 @@ from ..proc import call
 
 NAME = "poyo"
 CREDENTIAL = "POYO_API_KEY"
+# What a price is counted in, as the catalogue's billing names it; offers show it, never a unit of their own.
+CURRENCY = "credits"
 SOURCE = ["--request-source", "skill"]
 # The input fields through which a model is told an aspect ratio, in the order they are tried. A
 # field is used only when its own schema accepts the ratio (an enum or a pattern).

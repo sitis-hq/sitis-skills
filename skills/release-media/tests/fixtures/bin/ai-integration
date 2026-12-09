@@ -40,6 +40,15 @@ def refuse(type_, message, code=None):
     sys.exit(2)
 
 
+# A test changes the world while the tool runs: `hooks.json` maps a verb to records written just before
+# that verb is answered, once (another scanner taking a claim over mid-run, for example).
+hooks = load("hooks.json", {})
+if cmd in hooks:
+    for key, data in hooks.pop(cmd).items():
+        recs[key] = {"key": key, "data": data, "updatedAt": now(), "specId": None}
+    save("records.json", recs)
+    save("hooks.json", hooks)
+
 # A test makes a memory write fail once by naming its key's prefix in `upsert-fails.json`.
 fails = load("upsert-fails.json", [])
 if cmd == "upsert-template-record" and any(opt("--key", "").startswith(f) for f in fails):
@@ -66,13 +75,39 @@ if cmd == "get-project-config":
     ok({"project_id": opt("--project-id"), "key": key, "kind": "config",
         "value": stored["value"] if stored else None, "locked_for_agents": bool(stored and stored.get("locked"))})
 elif cmd == "get-template-record":
+    # Another recipe's memory (Onboarding's profile:channel) is read by that recipe's template id.
+    foreign = load("foreign-records.json", {})
+    if opt("--spec-template-id") in foreign:
+        ok(foreign[opt("--spec-template-id")].get(opt("--key")))
     ok(recs.get(opt("--key")))
 elif cmd == "query-template-records":
-    prefix = opt("--key-prefix")
-    ok([r for k, r in sorted(recs.items()) if k.startswith(prefix)][: int(opt("--limit", "500"))])
+    # The real verb: at most --limit rows (default 100, max 500), no paging, no "more" signal.
+    log("queries.jsonl", [opt("--spec-template-id"), opt("--key-prefix"), opt("--limit")])
+    prefix = opt("--key-prefix") or ""
+    # This process's memory, another recipe's (a test's foreign records), or nothing.
+    foreign = load("foreign-records.json", {})
+    task = Path("current-task.md").read_text() if Path("current-task.md").exists() else ""
+    own = opt("--spec-template-id") in task.split("Process id", 1)[-1].split("\n", 1)[0]
+    source = recs if own else foreign.get(opt("--spec-template-id"), {})
+    ok([r for k, r in sorted(source.items()) if k.startswith(prefix)][: min(int(opt("--limit", "100")), 500)])
+elif cmd == "get-spec-context":
+    # Task 1's latest passed summary carries the song's title in its Title row ("title"; None: no summary).
+    spec = load("spec.json", {"spec_name": "Night Bus"})
+    title = spec.get("title", spec.get("spec_name"))
+    tasks = [{"id": "t1", "name": "Create text content", "status": "completed", "order_index": 0,
+              "artifacts": {"summary": f"|  |  |\n|---|---|\n| Title | {title} |\n| Style | Country |\n"
+                                       "| Rhyme scheme | AABB |", "created_files": []}}] if title else []
+    ok({"spec_id": spec.get("spec_id"), "spec_name": spec.get("spec_name"), "tasks": tasks})
 elif cmd == "upsert-template-record":
     key = opt("--key")
     data = json.loads(Path(opt("--data-file")).read_text())
+    # A test makes another writer win a race by naming the key in `race.json`: that writer's data is
+    # stored first, so this write's condition, read before it, no longer holds.
+    race = load("race.json", {})
+    if key in race and ("--if-updated-at" in args or "--if-absent" in args):
+        recs[key] = {"key": key, "data": race.pop(key), "updatedAt": now(), "specId": opt("--spec-id")}
+        save("records.json", recs)
+        save("race.json", race)
     cur = recs.get(key)
     if ("--if-absent" in args and cur is not None) or (
         "--if-updated-at" in args and (cur is None or cur["updatedAt"] != opt("--if-updated-at"))
@@ -85,7 +120,17 @@ elif cmd == "upsert-template-record":
     save("records.json", recs)
     ok(rec)
 elif cmd == "send-message":
+    if load("send-fails.json", 0):
+        save("send-fails.json", load("send-fails.json", 0) - 1)
+        refuse("ServiceUnavailableError", "the chat could not be reached")
     buttons = json.loads(Path(opt("--buttons-file")).read_text()) if opt("--buttons-file") else []
+    # The real verb's input rules (ai-integration `validation/input.ts`): a message needs files or buttons
+    # (plain text is the agent's reply, which posts itself), and buttons need a text to act on.
+    if not buttons and not opt("--files"):
+        refuse("ValidationError", "No files and no buttons. Plain text auto-posts from your reply — just write "
+               "it, do not call send-message.")
+    if not opt("--files") and not (opt("--text") or "").strip():
+        refuse("ValidationError", "Buttons need a carrier: add --text (the prompt the buttons act on) or --files.")
     log("messages.jsonl", {"chat": opt("--chat-id"), "text": opt("--text"), "buttons": buttons, "at": now()})
     ok({"id": "m-agent"})
 elif cmd == "await-reply":
@@ -96,7 +141,43 @@ elif cmd == "await-reply":
                 "author_id": r.get("author_id", "owner"), "created_at": r.get("created_at", "9999")})
     ok({"answered": False})
 elif cmd == "list-step-artifacts":
-    ok({"instances": load("artifacts.json", [])})
+    log("list-step-artifacts.jsonl", args)
+    listed = load("artifacts.json", [])
+    if isinstance(listed, list):
+        listed = {"instances": listed, "instancesFound": len(listed), "instancesReturned": len(listed)}
+    ok(listed)
+elif cmd in ("claim-intent", "intent-status", "commit-intent", "fail-intent"):
+    # The claim bracket: one holder per intent key; a failed claim is claimed again as fresh.
+    intents = load("intents.json", {})
+    key = opt("--intent-key")
+    cur = intents.get(key)
+    flips = load("intent-flips.json", {})
+    if cmd == "intent-status":
+        if key in flips:  # another step's claim settles after this many reads
+            flips[key] -= 1
+            if flips[key] <= 0:
+                intents[key] = {**(cur or {}), "status": "committed"}
+                del flips[key]
+            save("intent-flips.json", flips)
+            save("intents.json", intents)
+        cur = intents.get(key)
+        ok({"found": cur is not None, **(cur or {})})
+    if cmd == "claim-intent":
+        if cur is None or cur.get("status") == "failed":
+            intents[key] = {"status": "claimed", "subject": opt("--subject"), "claimingTaskId": "this-step"}
+            save("intents.json", intents)
+            ok({"outcome": "fresh", "status": "claimed"})
+        ok({"outcome": "exists", **cur})
+    if cur is None or cur.get("status") != "claimed":
+        refuse("ConflictError", f"{key} is not claimed")
+    intents[key] = {**cur, "status": "committed" if cmd == "commit-intent" else "failed"}
+    save("intents.json", intents)
+    ok(intents[key])
+elif cmd in ("ensure-session", "request-browser-login"):
+    log("sessions.jsonl", args)
+    if load("session-refused.json", False) and cmd == "ensure-session":
+        refuse("Unsupported", "the worker cannot sign in by itself")
+    ok({"requested": True})
 else:
     print(json.dumps({"success": False, "error": {"type": "Unsupported", "message": cmd}}))
     sys.exit(2)

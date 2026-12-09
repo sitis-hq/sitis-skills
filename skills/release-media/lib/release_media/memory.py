@@ -31,13 +31,30 @@ def get(ctx: RunContext, key: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) and data else None
 
 
-def query(ctx: RunContext, prefix: str, limit: int = 500) -> list[dict[str, Any]]:
+QUERY_MAX = 500  # the platform's largest --limit; it has no paging and does not say a list was cut
+
+
+def query(ctx: RunContext, prefix: str, limit: int = QUERY_MAX, *, template_id: str | None = None) -> list[dict[str, Any]]:
+    """Up to `limit` records under a prefix. A caller that needs them all uses `query_all`."""
     ctx.need("process_id", "project_id")
-    data = platform(["query-template-records", "--spec-template-id", ctx.process_id, "--project-id",
-                     ctx.project_id, "--key-prefix", prefix, "--limit", str(limit)])
-    if isinstance(data, dict):
-        data = data.get("records", [])
-    return [r for r in (data or []) if isinstance(r, dict)]
+    data = platform(["query-template-records", "--spec-template-id", template_id or ctx.process_id, "--project-id",
+                     ctx.project_id, *(["--key-prefix", prefix] if prefix else []), "--limit", str(limit)])
+    if isinstance(data, dict) and isinstance(data.get("records"), list):
+        data = data["records"]
+    # A shape this does not know is the platform's change, never "no records".
+    if not isinstance(data, list) or not all(isinstance(r, dict) and isinstance(r.get("key"), str) for r in data):
+        raise Refusal("PLATFORM_CHANGED", f"ai-integration query-template-records answered {prefix!r} in another shape")
+    return data
+
+
+def query_all(ctx: RunContext, prefix: str, *, template_id: str | None = None) -> list[dict[str, Any]]:
+    """Every record under a prefix, or a refusal: the verb has no paging, so a full page may be a cut one."""
+    rows = query(ctx, prefix, QUERY_MAX, template_id=template_id)
+    if len(rows) >= QUERY_MAX:
+        raise Refusal("RECORDS_CUT", f"{QUERY_MAX} records came back for {prefix!r}, the platform's most in one read, "
+                      "and it cannot page: the list may be cut, so nothing is concluded from it. A paged read "
+                      "of the memory is needed (the platform's change) before this release is read")
+    return rows
 
 
 def upsert(ctx: RunContext, key: str, data: dict[str, Any], *, if_absent: bool = False,

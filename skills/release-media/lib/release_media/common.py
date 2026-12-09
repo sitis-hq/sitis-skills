@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 # Exit codes (CONTRACT.md, "Exit codes").
@@ -32,6 +33,20 @@ class Refusal(Exception):
         self.code = code
         self.exit_code = exit_code
         self.extra = extra
+
+
+def ts(value: Any) -> datetime | None:
+    """A timestamp as an aware UTC datetime, whatever its form (milliseconds or microseconds, Z or +00:00).
+
+    Comparing the strings was wrong across forms: "…00.5Z" sorts after "…00.500001+00:00".
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        at = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
 def emit(obj: Any) -> None:
