@@ -75,15 +75,15 @@ def _compact(text: str) -> str:
 
 
 def artist_shown(text: str, artist: str) -> bool:
-    """The artist is on this page: as its words, or as a line that is the name with spaces and case ignored.
+    """The account's artist is a line of this page: a line equal to the name, spaces and case ignored.
 
-    The page-level proof of the signed-in account only. DistroKid shows the account's artist as the
-    account spells it ("NeonHearts" for "Neon Hearts"). Whose a row is, `match` reads from the row's own
-    artist line alone, since the page's words may come from a title.
+    The page-level proof of the signed-in account. DistroKid shows the account's artist on a line of its
+    own, a row's artist line or the account's name, spelled as the account spells it ("NeonHearts" for
+    "Neon Hearts"). The name's words inside a longer line are no proof: a title ("Neon Hearts Tribute")
+    or a longer name ("DJ Neon Hearts") on another account's page holds them too (review 5, as for a row).
     """
     want = _compact(artist)
-    return bool(want) and (_has_run(tokens(text), tokens(artist))
-                           or any(_compact(line) == want for line in (text or "").splitlines()))
+    return bool(want) and any(_compact(line) == want for line in (text or "").splitlines())
 
 
 def _words(text: str) -> str:

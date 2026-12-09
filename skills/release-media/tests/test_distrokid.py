@@ -91,6 +91,19 @@ class ListPage(unittest.TestCase):
         got = read_list([page([row(A1, "Night Bus")])], ARTIST, known=[A1.lower()])
         self.assertEqual(got["verified"], True, got["reason"])
 
+    def test_the_artists_words_elsewhere_on_the_page_are_no_proof_of_the_account(self):
+        # As for a row (review 5, R5D-3): the account's artist is a line of its own, never words of a title or
+        # of a longer name, which another account's page can hold.
+        for line in ("Neon Hearts Tribute", "DJ Neon Hearts", "Welcome back, Neon Hearts fan"):
+            got = read_list([page([live_row(A1, "Night Bus", "Someone")], f"My Music\n{line}\nSign out")],
+                            "Neon Hearts")
+            self.assertEqual((got["verified"], got["readable"]), (False, False), line)
+            self.assertIn("artist", got["reason"], line)
+        rel = distrokid.read_release({**release("Release date: February 27, 2026"),
+                                      "text": "Neon Hearts Tribute\nRelease date: February 27, 2026\nSign out"},
+                                     "Neon Hearts", TODAY)
+        self.assertEqual(rel["verified"], False)
+
     def test_a_list_is_whole_once_its_button_reads_show_fewer_releases(self):
         got = read_list([page([row(A1, "Night Bus")], toggle_text=EXPANDED)], ARTIST)
         self.assertEqual((got["verified"], got["stated"]), (True, 1))
