@@ -57,24 +57,29 @@ class ScanRun(Run):
     def youtube_files(self, candidates: list[dict], *, channel: str = CHANNEL, uploads: int = 3,
                       truncated: bool | None = False, videos: list[dict] | None = None,
                       extra_videos: list[dict] | None = None, excluded: list[dict] | None = None,
-                      repeat: int = 0, stated: int | str | None = "items") -> list[str]:
+                      repeat: int = 0, stated: int | str | None = "items", private: int = 0,
+                      also: tuple[str, ...] = (), required: dict | None = None) -> list[str]:
         """The channel's two files, and what the matcher finds in them (its stand-in answers `match.json`)."""
         items = [{"video_id": c["video_id"], "published_at": EARLIER} for c in candidates] + \
             [{"video_id": f"x{n:010d}", "published_at": EARLIER} for n in range(uploads)] + \
-            [{"video_id": v["video_id"], "published_at": v["published_at"]} for v in extra_videos or []]
+            [{"video_id": v["video_id"], "published_at": v["published_at"]} for v in extra_videos or []] + \
+            [{"video_id": i, "published_at": EARLIER} for i in also]
         if videos is None:
             videos = [{"video_id": i["video_id"], "title": "Something else", "privacy": "public",
                        "published_at": i["published_at"], "duration_s": 100} for i in items]
             by_id = {v["video_id"]: v for v in extra_videos or []}
             videos = [by_id.get(v["video_id"], v) for v in videos]
-        distinct = len(items)
+            for v in videos[len(videos) - private:] if private else []:
+                v["privacy"] = "private"
+        public = sum(1 for v in videos if v.get("privacy") == "public")
         items = items + items[:repeat]  # a pass that listed a video twice
-        doc = {"ok": True, "channel_id": channel, "items": items, "videos": videos, "max": 5000}
+        doc = {"ok": True, "channel_id": channel, "items": items, "videos": videos, "max": 5000,
+               **({"required": required} if required else {})}
         if truncated is not None:
             doc["truncated"] = truncated
         row = {"channel_id": channel}
         if stated is not None:
-            row["videos"] = distinct if stated == "items" else stated
+            row["videos"] = public if stated == "items" else stated
         (self.dir / "channels.json").write_text(json.dumps({"ok": True, "channels": [row]}))
         (self.dir / "uploads.json").write_text(json.dumps(doc))
         self.save("match.json", {"candidates": candidates, "excluded": excluded or []})
@@ -378,6 +383,36 @@ class YouTube(ScanCase):
             code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], stated=stated))
             self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)  # no count, no proof
 
+    def test_the_channels_count_bounds_the_lists_public_rows_not_all_of_them(self):
+        # videoCount counts public videos only; a list padded by scheduled or private uploads could miss
+        # as many public ones and still reach the count, so only its public rows are compared.
+        r = self.begun()
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], uploads=3, private=2, stated=4))
+        self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
+        self.assertIn("2 public", out["error"])
+
+    def test_a_video_the_records_name_that_the_list_lacks_is_asked_by_id_first(self):
+        # The count cannot see scheduled and private uploads, nor a skipped public one while the count lags;
+        # the recipe's own videos are known from its records, so each must be in the list.
+        r = self.begun()
+        r.put("publish:rrrrrrrrrr1", {"video_id": "rrrrrrrrrr1", "release": SPEC})
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
+        self.assertEqual((code, out["code"]), (2, "UPLOADS_RECORDED_MISSING"), out)
+        self.assertIn("--require-ids rrrrrrrrrr1", out["error"])
+        self.assertNotIn("youtube", r.records()[SCAN_KEY])
+        r.cmr("scan", "begin")
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], also=("rrrrrrrrrr1",)))
+        self.assertEqual(code, 0, out)
+
+    def test_a_recorded_video_youtube_does_not_have_on_this_channel_stops_the_scan(self):
+        r = self.begun()
+        r.put("publish:rrrrrrrrrr1", {"video_id": "rrrrrrrrrr1", "release": SPEC})
+        files = r.youtube_files([cand("aaaaaaaaaa1")], required={"asked": ["rrrrrrrrrr1"], "added": [],
+                                                                 "other_channel": [], "gone": ["rrrrrrrrrr1"]})
+        code, out = r.cmr("scan", "youtube", *files)
+        self.assertEqual((code, out["code"]), (2, "RECORDED_VIDEO_GONE"), out)
+        self.assertIn("rrrrrrrrrr1", out["error"])
+
     def test_uploads_without_a_row_for_every_item_are_refused(self):
         r = self.begun()
         code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], videos=[]))
@@ -391,7 +426,7 @@ class YouTube(ScanCase):
         r.save("foreign-records.json", {**r.load("foreign-records.json", {}), MIX: {
             "mix:1": {"key": "mix:1", "data": {"video_id": "zzzzzzzzzz2"}}}})
         r.set_mix_records(1)
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], also=("zzzzzzzzzz1",)))
         self.assertEqual(code, 0, out)
         call = r.match_calls()[-1]
         flags = dict(zip(call["argv"][1::2], call["argv"][2::2]))

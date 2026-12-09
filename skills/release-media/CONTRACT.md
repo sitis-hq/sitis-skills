@@ -203,9 +203,13 @@ is `not verified`, or a question to the owner.
 - **YouTube.** From the channel named by YouTube Onboarding's `profile:channel` (another channel is
   `CHANNEL_MISMATCH`). The uploads list must say it is whole (`truncated: false` from youtube-data's
   `uploads`, with a status row for every item), lists each video once, and holds at least as many
-  videos as the channel's own count (`videos` in `channels --mine`, which counts its public ones);
-  anything else is `UPLOADS_TRUNCATED`. YouTube's uploads playlist can reorder between two page
-  requests, and a list that holds a video twice has skipped another. The tool runs
+  public rows as the channel's own count (`videos` in `channels --mine`, which counts only its public
+  ones); anything else is `UPLOADS_TRUNCATED`. YouTube's uploads playlist skips a video at a page
+  boundary, so `uploads` lists the union of reads with shifted page sizes. Every video the recipe's own
+  records name (`publish:`, `youtube:`, `claim:upload:`) must be in the list: one missing is
+  `UPLOADS_RECORDED_MISSING`, and the list is read again with `--require-ids <the ids>`, which asks for
+  them by id; one YouTube then does not have on this channel is `RECORDED_VIDEO_GONE`, the owner's to
+  correct. The tool runs
   youtube-records' `match-uploads` itself: the release's bound title (below), the song's own length (the approved audio's record, or the latest passed audio
   run's file, measured) and every record that can own a video, this recipe's (`publish:`, `release:`,
   `mix:`, `claim:upload:`, `youtube:`; of the claims only an upload's names a video, and the scans' own

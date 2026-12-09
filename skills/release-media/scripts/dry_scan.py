@@ -170,7 +170,7 @@ def main() -> int:
 
     mine = (channels.get("channels") or [{}])[0]
     try:
-        cmr.check_uploads(uploads, mine, a.profile_channel)
+        cmr.check_uploads(uploads, mine, a.profile_channel, cmr.recorded_video_ids(own))
         report["channel"] = {"ok": True, "channel_id": mine.get("channel_id"), "stated": mine.get("videos"),
                              "items": len(uploads.get("items") or []), "videos": len(uploads.get("videos") or []), "truncated": uploads.get("truncated")}
         yt_ok = True

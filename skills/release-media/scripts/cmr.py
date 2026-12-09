@@ -1801,8 +1801,8 @@ MIX_RECIPE = "Create Music Release Mix"
 MATCHER = ("youtube-records", "scripts", "records.py")
 
 
-def matcher_records(ctx: RunContext) -> list[dict[str, Any]]:
-    """Every record that can own a video: this recipe's, whole, and the Mix recipe's, whole (N-H2)."""
+def matcher_record_parts(ctx: RunContext) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every record that can own a video, as (this recipe's, whole; the Mix recipe's, whole) (N-H2)."""
     own = [{"key": e["key"], "data": e.get("data")} for prefix in OWNING_PREFIXES
            for e in memory.query_all(ctx, prefix)]
     mix = next((r for r in ctx.reads if r[0] == MIX_RECIPE), None)
@@ -1815,7 +1815,7 @@ def matcher_records(ctx: RunContext) -> list[dict[str, Any]]:
     if len(rows) < stated:
         raise Refusal("RECORDS_CUT", f"the platform states {stated} records of \"{MIX_RECIPE}\" in this project and "
                       f"{len(rows)} were read: the read is not whole, so nothing is matched")
-    return own + [{"key": e["key"], "data": e.get("data")} for e in rows]
+    return own, [{"key": e["key"], "data": e.get("data")} for e in rows]
 
 
 def run_matcher(records_py: str, argv: list[str]) -> dict[str, Any]:
@@ -1832,10 +1832,37 @@ def run_matcher(records_py: str, argv: list[str]) -> dict[str, Any]:
     return doc
 
 
-def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel: str) -> None:
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+# The records whose videos are this channel's uploads: the recipe's own (a Mix's are its own recipe's).
+RECORDED_PREFIXES = ("publish:", "youtube:", "claim:upload:")
+
+
+def recorded_video_ids(recs: list[dict[str, Any]]) -> list[str]:
+    """Every video id the recipe's own records name, in their order (pure: the dry scan too)."""
+    found: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k in ("video_id", "videoId") and isinstance(v, str) and VIDEO_ID.fullmatch(v):
+                    found.append(v)
+                else:
+                    walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    for e in recs:
+        if str(e.get("key") or "").startswith(RECORDED_PREFIXES):
+            walk(e.get("data"))
+    return list(dict.fromkeys(found))
+
+
+def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel: str,
+                  recorded: list[str]) -> None:
     """The channel's list is the profile's channel and whole, or nothing is read from it (pure: the dry scan too).
 
-    `channel_row` is the token's own channel, the first row of `data_api.py channels --mine`.
+    `channel_row` is the token's own channel, the first row of `data_api.py channels --mine`; `recorded`
+    every video id the recipe's own records name.
     """
     mine = channel_row.get("channel_id")
     if mine != channel or uploads.get("channel_id") != channel:
@@ -1861,15 +1888,37 @@ def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel:
     if repeated:
         raise Refusal("UPLOADS_TRUNCATED", f"the uploads list holds {', '.join(repeated)} more than once, so it "
                       "skipped as many uploads: list it again later")
-    # The channel's videoCount counts its public uploads, and the owner's list holds every upload, so a
-    # whole list never has fewer; one that has fewer lost some. Without the count nothing bounds the list.
+    # The channel's videoCount counts its public videos only ("Private and unlisted videos aren't included,
+    # even when requested by the channel owner"), so the list's public rows are compared with it: a whole
+    # list never has fewer. Its other rows are no proof, since a list could miss as many public ones.
+    # The count is cached: one too high (a video taken down lately) refuses a whole list until it
+    # catches up; one too low lets a skip through for a while, which the records' check below covers for
+    # the recipe's own videos. Without the count nothing bounds the list.
     stated = channel_row.get("videos")
     if not isinstance(stated, int) or isinstance(stated, bool):
         raise Refusal("UPLOADS_TRUNCATED", "the channel's own count of its videos is missing from the channels "
                       "file: list it with `data_api.py channels --mine`")
-    if len(ids) < stated:
-        raise Refusal("UPLOADS_TRUNCATED", f"the uploads list has {len(ids)} videos and the channel states "
+    public = sum(1 for v in videos if v.get("privacy") == "public")
+    if public < stated:
+        raise Refusal("UPLOADS_TRUNCATED", f"the uploads list has {public} public videos and the channel states "
                       f"{stated}: some were skipped, so list it again later")
+    # The count cannot see scheduled, private or unlisted uploads; the records name the recipe's own, the
+    # videos a skip would most harm (a release's own full video read as not on the channel is uploaded
+    # again). Each must be in the list: one no read listed is asked by id, and one YouTube then does not
+    # have on this channel is the owner's to settle, never read as "not out".
+    required = uploads.get("required") if isinstance(uploads.get("required"), dict) else {}
+    lost = [v for v in required.get("gone") or [] if v in recorded] + \
+        [v for v in required.get("other_channel") or [] if v in recorded]
+    if lost:
+        raise Refusal("RECORDED_VIDEO_GONE", f"the records name {', '.join(lost)}, which YouTube no longer has on "
+                      "this channel (deleted, or another channel's): the owner corrects those records; nothing "
+                      "is read until then")
+    have = set(ids)
+    missing = [v for v in recorded if v not in have]
+    if missing:
+        raise Refusal("UPLOADS_RECORDED_MISSING", f"the records name {len(missing)} videos no read of the "
+                      f"uploads listed: list it again with `data_api.py uploads --mine --max 5000 --with-stats "
+                      f"--require-ids {','.join(missing)}`, then scan again")
 
 
 def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
@@ -1889,7 +1938,8 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     channel = channel_profile(ctx, a.profile_template_id)["channel_id"]
     mine = (read_json_file(a.channels_file, "--channels-file").get("channels") or [{}])[0]
     uploads = read_json_file(a.uploads_file, "--uploads-file")
-    check_uploads(uploads, mine, channel)
+    own, mix_recs = matcher_record_parts(ctx)
+    check_uploads(uploads, mine, channel, recorded_video_ids(own))
     items = uploads.get("items") or []
     videos = uploads.get("videos") or []
     release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
@@ -1898,7 +1948,7 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     if seconds is None:
         raise Refusal("AUDIO_LENGTH_MISSING", "the song's own length is unknown (no audio record and no audio file of "
                       f"{AUDIO_STEP}): nothing is matched without it")
-    recs = matcher_records(ctx)
+    recs = own + mix_recs
     records_file = scratch("match-records.json")
     records_file.write_text(json.dumps(recs, ensure_ascii=False), encoding="utf-8")
     match = run_matcher(str(matcher), ["--title", title, "--audio-seconds", str(seconds), "--uploads-file",
