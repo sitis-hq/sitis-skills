@@ -1898,7 +1898,8 @@ def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel:
     if not isinstance(stated, int) or isinstance(stated, bool):
         raise Refusal("UPLOADS_TRUNCATED", "the channel's own count of its videos is missing from the channels "
                       "file: list it with `data_api.py channels --mine`")
-    public = sum(1 for v in videos if v.get("privacy") == "public")
+    # Distinct videos, not rows: a row given twice must not stand in for a video the list lacks.
+    public = len({v.get("video_id") for v in videos if v.get("privacy") == "public"})
     if public < stated:
         raise Refusal("UPLOADS_TRUNCATED", f"the uploads list has {public} public videos and the channel states "
                       f"{stated}: some were skipped, so list it again later")

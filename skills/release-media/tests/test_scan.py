@@ -391,6 +391,16 @@ class YouTube(ScanCase):
         self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
         self.assertIn("2 public", out["error"])
 
+    def test_a_status_row_given_twice_counts_once_against_the_channels_count(self):
+        # A list made before its ids were made unique carried one status row per item, a repeated video's
+        # twice: counting rows would let that repeat stand in for the video it pushed off the list.
+        r = self.begun()
+        items = [{"video_id": f"x{n:010d}", "title": "Something else", "privacy": "public",
+                  "published_at": EARLIER, "duration_s": 100} for n in range(3)]
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([], uploads=3, videos=items + items[:1], stated=4))
+        self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
+        self.assertIn("3 public", out["error"])
+
     def test_a_video_the_records_name_that_the_list_lacks_is_asked_by_id_first(self):
         # The count cannot see scheduled and private uploads, nor a skipped public one while the count lags;
         # the recipe's own videos are known from its records, so each must be in the list.
