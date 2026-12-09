@@ -1,0 +1,21 @@
+{
+ "task_id": "TASKFIXTURE0002",
+ "status": "succeeded",
+ "raw_status": "finished",
+ "files": [
+  {
+   "audio_id": "a1",
+   "audio_url": "https://example.invalid/1.mp3",
+   "duration": 185.2,
+   "file_type": "audio"
+  },
+  {
+   "audio_id": "a2",
+   "audio_url": "https://example.invalid/2.mp3",
+   "duration": 190.4,
+   "file_type": "audio"
+  }
+ ],
+ "progress": 100,
+ "credits_amount": 12
+}

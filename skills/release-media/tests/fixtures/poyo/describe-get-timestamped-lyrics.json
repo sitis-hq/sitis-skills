@@ -1,0 +1,125 @@
+{
+ "model_id": "get-timestamped-lyrics",
+ "tool_name": "poyo_get_timestamped_lyrics",
+ "service_type": "generate",
+ "category": "text2audio",
+ "title": "ai-music-timestamped-lyrics-generator",
+ "description": "Retrieve synchronized lyrics with precise timestamps",
+ "tags": [
+  "text2audio"
+ ],
+ "input_schema": {
+  "type": "object",
+  "required": [
+   "task_id",
+   "audio_id"
+  ],
+  "properties": {
+   "task_id": {
+    "type": "string",
+    "example": "task-unified-1757165031-uyujaw3d",
+    "description": "Unique identifier of the music generation task.\n\nObtained from the response of a previous music generation request."
+   },
+   "audio_id": {
+    "type": "string",
+    "example": "e231xxxx-xxxx-xxxx-xxxx-xxxx8cadc7dc",
+    "description": "Unique identifier of the specific audio track.\n\nObtained from the task result or callback response."
+   }
+  },
+  "description": "Input parameters for retrieving timestamped lyrics"
+ },
+ "output_schema": {
+  "type": "object",
+  "required": [
+   "code",
+   "data"
+  ],
+  "properties": {
+   "code": {
+    "type": "integer",
+    "example": 200,
+    "description": "HTTP status code"
+   },
+   "data": {
+    "type": "object",
+    "properties": {
+     "hoot_cer": {
+      "type": "number",
+      "example": 0.38,
+      "description": "Lyrics alignment precision score (Character Error Rate).\n\nLower values indicate better alignment accuracy."
+     },
+     "is_streamed": {
+      "type": "boolean",
+      "example": false,
+      "description": "Indicates whether this is a streamed audio track"
+     },
+     "aligned_words": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "word": {
+         "type": "string",
+         "example": "[Verse] Waggin'",
+         "description": "The lyric text (may include section markers like [Verse])"
+        },
+        "end_s": {
+         "type": "number",
+         "example": 1.79,
+         "description": "End time of the word in seconds"
+        },
+        "palign": {
+         "type": "number",
+         "example": 0,
+         "description": "Alignment confidence score"
+        },
+        "start_s": {
+         "type": "number",
+         "example": 1.36,
+         "description": "Start time of the word in seconds"
+        },
+        "success": {
+         "type": "boolean",
+         "example": true,
+         "description": "Whether the word was successfully aligned"
+        }
+       }
+      },
+      "description": "List of aligned lyric words with timing information"
+     },
+     "waveform_data": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "example": [
+       0,
+       1,
+       0.5,
+       0.75
+      ],
+      "description": "Waveform data for audio visualization"
+     }
+    }
+   }
+  }
+ },
+ "examples": [
+  {
+   "task_id": "task-unified-1757165031-uyujaw3d",
+   "audio_id": "e231xxxx-xxxx-xxxx-xxxx-xxxx8cadc7dc"
+  }
+ ],
+ "supported_protocols": [],
+ "execution_mode": "async",
+ "supports_streaming": false,
+ "supports_callback": true,
+ "billing": {
+  "type": "fixed",
+  "unit": "request",
+  "credits": 1,
+  "input_credits": null,
+  "output_credits": null
+ },
+ "status": "stable"
+}

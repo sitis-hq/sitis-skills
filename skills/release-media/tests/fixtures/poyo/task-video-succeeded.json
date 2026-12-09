@@ -1,0 +1,12 @@
+{
+ "task_id": "TASKFIXTURE0003",
+ "status": "succeeded",
+ "raw_status": "finished",
+ "files": [
+  {
+   "file_url": "https://example.invalid/v.mp4",
+   "file_type": "video"
+  }
+ ],
+ "progress": 100
+}

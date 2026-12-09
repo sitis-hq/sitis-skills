@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Stand-in `vulkaninfo --summary`: the device list the test sets (none: exit 1, as with no loader)."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _state import STATE  # noqa: E402
+
+f = STATE / "vulkaninfo.txt"
+if not f.exists():
+    print("ERROR: vkCreateInstance failed with ERROR_INCOMPATIBLE_DRIVER", file=sys.stderr)
+    sys.exit(1)
+print(f.read_text())

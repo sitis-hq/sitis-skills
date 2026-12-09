@@ -1,0 +1,443 @@
+{
+ "model_id": "generate-music",
+ "tool_name": "poyo_generate_music",
+ "service_type": "generate",
+ "category": "text2audio",
+ "title": "ai-music-generator",
+ "description": "AI-powered music generation with customizable styles and vocals",
+ "tags": [
+  "text2audio"
+ ],
+ "input_schema": {
+  "type": "object",
+  "allOf": [
+   {
+    "if": {
+     "properties": {
+      "custom_mode": {
+       "const": true
+      }
+     }
+    },
+    "then": {
+     "anyOf": [
+      {
+       "required": [
+        "style"
+       ]
+      },
+      {
+       "required": [
+        "lyrics"
+       ]
+      },
+      {
+       "required": [
+        "negative_tags"
+       ]
+      }
+     ],
+     "required": [
+      "title"
+     ]
+    }
+   },
+   {
+    "if": {
+     "properties": {
+      "custom_mode": {
+       "const": false
+      }
+     }
+    },
+    "then": {
+     "anyOf": [
+      {
+       "required": [
+        "prompt"
+       ]
+      },
+      {
+       "required": [
+        "style"
+       ]
+      },
+      {
+       "required": [
+        "lyrics"
+       ]
+      },
+      {
+       "required": [
+        "image_urls"
+       ]
+      },
+      {
+       "required": [
+        "video_urls"
+       ]
+      },
+      {
+       "required": [
+        "audio_urls"
+       ]
+      }
+     ],
+     "properties": {
+      "prompt": {
+       "maxLength": 3000
+      }
+     }
+    }
+   },
+   {
+    "if": {
+     "required": [
+      "duration"
+     ]
+    },
+    "then": {
+     "properties": {
+      "mv": {
+       "enum": [
+        "V5_5",
+        "V6",
+        "V6_MINI",
+        "V6_WILD"
+       ]
+      },
+      "custom_mode": {
+       "const": true
+      }
+     }
+    }
+   },
+   {
+    "if": {
+     "required": [
+      "persona_model"
+     ]
+    },
+    "then": {
+     "required": [
+      "persona_id"
+     ],
+     "properties": {
+      "custom_mode": {
+       "const": true
+      }
+     }
+    }
+   },
+   {
+    "if": {
+     "required": [
+      "persona_id"
+     ]
+    },
+    "then": {
+     "properties": {
+      "mv": {
+       "enum": [
+        "V5",
+        "V5_5",
+        "V6",
+        "V6_MINI",
+        "V6_WILD"
+       ]
+      },
+      "custom_mode": {
+       "const": true
+      }
+     }
+    }
+   },
+   {
+    "if": {
+     "properties": {
+      "mv": {
+       "const": "V4"
+      },
+      "custom_mode": {
+       "const": true
+      }
+     }
+    },
+    "then": {
+     "properties": {
+      "style": {
+       "maxLength": 200
+      },
+      "title": {
+       "maxLength": 80
+      },
+      "prompt": {
+       "maxLength": 3000
+      }
+     }
+    }
+   },
+   {
+    "if": {
+     "properties": {
+      "mv": {
+       "enum": [
+        "V4_5",
+        "V4_5ALL",
+        "V4_5PLUS",
+        "V5",
+        "V5_5",
+        "V6",
+        "V6_MINI",
+        "V6_WILD"
+       ]
+      },
+      "custom_mode": {
+       "const": true
+      }
+     }
+    },
+    "then": {
+     "properties": {
+      "style": {
+       "maxLength": 1000
+      },
+      "title": {
+       "maxLength": 80
+      },
+      "prompt": {
+       "maxLength": 5000
+      }
+     }
+    }
+   }
+  ],
+  "required": [
+   "mv"
+  ],
+  "properties": {
+   "mv": {
+    "enum": [
+     "V4",
+     "V4_5",
+     "V4_5ALL",
+     "V4_5PLUS",
+     "V5",
+     "V5_5",
+     "V6",
+     "V6_MINI",
+     "V6_WILD"
+    ],
+    "type": "string",
+    "example": "V5_5",
+    "description": "AI model version for music generation.\n\n- **V5**: Superior musical expression, faster generation.\n- **V5_5**: Personalized model tuned to your unique taste.\n- **V4_5PLUS**: V4_5PLUS delivers richer sound, new ways to create, max 8 min.\n- **V4_5**: V4_5 enables smarter prompts, faster generations, max 8 min.\n- **V4_5ALL**: V4_5ALL enables smarter prompts, faster generations, max 8 min.\n- **V4**: V4 improves vocal quality, max 4 min.\n- **V6**: Greater musical expression with more natural vocals.\n- **V6_MINI**: Lightweight and fast.\n- **V6_WILD**: Bolder, more distinctive musical expression."
+   },
+   "style": {
+    "type": "string",
+    "example": "Classical",
+    "maxLength": 1000,
+    "description": "Music style specification defining genre, mood, or artistic direction.\n\nIn custom mode, provide `style`, `lyrics`, or `negative_tags`. `style` itself is optional when one of the other two is present.\n\nCharacter limits by model:\n- **V4**: Maximum 200 characters\n- **V4_5 & V4_5PLUS**: Maximum 1000 characters\n- **V4_5ALL**: Maximum 1000 characters\n- **V5**: Maximum 1000 characters\n- **V5_5**: Maximum 1000 characters\n- **V6, V6_MINI, and V6_WILD**: Maximum 1000 characters"
+   },
+   "title": {
+    "type": "string",
+    "example": "Peaceful Piano Meditation",
+    "maxLength": 80,
+    "description": "Track title displayed in player and used for file naming.\n\nRequired when `custom_mode` is `true`.\n\nMaximum 80 characters."
+   },
+   "lyrics": {
+    "type": "string",
+    "maxLength": 5000,
+    "description": "Lyrics for the generated track. In custom mode, lyrics take priority over prompt. In non-custom mode, lyrics can be sent together with prompt. Maximum 5000 characters."
+   },
+   "prompt": {
+    "type": "string",
+    "example": "A calm and relaxing piano track with soft melodies",
+    "maxLength": 5000,
+    "description": "A description of the desired audio content.\n\n- In Custom Mode ( `custom_mode: true` ): Optional when `lyrics` is provided. Otherwise the prompt is used as lyrics when `instrumental` is `false`.\n  Character limits by model:\n  - **V4**: Maximum 3000 characters\n  - **V4_5 & V4_5PLUS**: Maximum 5000 characters\n  - **V4_5ALL**: Maximum 5000 characters\n  - **V5**: Maximum 5000 characters\n  - **V5_5, V6, V6_MINI, and V6_WILD**: Maximum 5000 characters\n\n- In Non-custom Mode ( `custom_mode: false` ): The prompt serves as the core idea. Maximum 3000 characters. A request may instead provide style, lyrics, or reference media.\n  Example: \"A short relaxing piano tune\""
+   },
+   "variety": {
+    "type": "integer",
+    "maximum": 4,
+    "minimum": 0,
+    "description": "Result diversity from 0 to 4. Only applied when custom_mode is true. Default is 1."
+   },
+   "duration": {
+    "type": "integer",
+    "maximum": 360,
+    "minimum": 10,
+    "description": "Only with custom_mode=true and mv set to V5_5, V6, V6_MINI, or V6_WILD."
+   },
+   "audio_urls": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "format": "uri"
+    },
+    "description": "Audio references. Only when custom_mode is false. HTTP(S) URLs."
+   },
+   "image_urls": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "format": "uri"
+    },
+    "maxItems": 5,
+    "description": "Image references. Only when custom_mode is false. Up to 5 HTTP(S) URLs."
+   },
+   "persona_id": {
+    "type": "string",
+    "example": "persona_123",
+    "description": "Persona ID to apply to the generated music.\n\nUse this to apply a specific persona style to your music generation. Persona IDs are obtained through the persona creation endpoint.\n\nOnly available in custom mode with mv set to V5, V5_5, V6, V6_MINI, or V6_WILD.\n\nHow to generate persona_id, visit [generate-persona](/api-manual/music-series/generate-persona)."
+   },
+   "video_urls": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "format": "uri"
+    },
+    "maxItems": 1,
+    "description": "Video reference. Only when custom_mode is false. Up to 1 HTTP(S) URL."
+   },
+   "custom_mode": {
+    "type": "boolean",
+    "default": true,
+    "example": true,
+    "description": "Enable advanced parameter customization mode.\n\n- When `true`: Enables full control over style, title, and other parameters. `style` and `title` become required fields.\n\n- When `false`: Simplified mode where only `prompt` is needed. Lyrics will be automatically generated based on your prompt."
+   },
+   "audio_weight": {
+    "type": "number",
+    "example": 0.65,
+    "maximum": 1,
+    "minimum": 0,
+    "multipleOf": 0.01,
+    "description": "Balances audio characteristics against other generation factors.\n\nRange: 0-1, up to 2 decimals.\n\nAdjusts the emphasis on audio quality and sonic features in the final output."
+   },
+   "instrumental": {
+    "type": "boolean",
+    "default": true,
+    "example": true,
+    "description": "Specifies whether to generate instrumental music without vocals.\n\n- When `true`: Produces pure instrumental track without any vocals. Only `style` and `title` are needed.\n\n- When `false`: `style`, `prompt`, and `title` are required."
+   },
+   "style_weight": {
+    "type": "number",
+    "example": 0.65,
+    "maximum": 1,
+    "minimum": 0,
+    "multipleOf": 0.01,
+    "description": "Controls how strongly the specified style influences the generation.\n\nRange: 0-1, up to 2 decimals.\n\nHigher values result in stronger adherence to the specified style."
+   },
+   "vocal_gender": {
+    "enum": [
+     "m",
+     "f"
+    ],
+    "type": "string",
+    "example": "m",
+    "description": "Preferred vocal gender for the generated music.\n\n- `m`: Male vocals\n- `f`: Female vocals\n\nOnly effective when `custom_mode` is `true` and `instrumental` is `false`.\n\n**Note**: This parameter increases the probability but cannot guarantee the specified gender."
+   },
+   "negative_tags": {
+    "type": "string",
+    "example": "Heavy Metal, Upbeat Drums",
+    "description": "Music styles or characteristics to exclude from generation.\n\nSpecify unwanted genres, moods, or instruments to avoid in the output."
+   },
+   "persona_model": {
+    "enum": [
+     "style_persona",
+     "voice_persona"
+    ],
+    "type": "string",
+    "description": "Persona type; requires persona_id, custom_mode=true, and V5, V5_5, V6, V6_MINI, or V6_WILD."
+   },
+   "weirdness_constraint": {
+    "type": "number",
+    "example": 0.65,
+    "maximum": 1,
+    "minimum": 0,
+    "multipleOf": 0.01,
+    "description": "Controls the level of experimental creativity and unconventional elements.\n\nRange: 0-1, up to 2 decimals.\n\n- Lower values: More conventional music\n- Higher values: More experimental and unique outputs"
+   }
+  },
+  "description": "Input parameters for music generation"
+ },
+ "output_schema": {
+  "type": "object",
+  "required": [
+   "code",
+   "data"
+  ],
+  "properties": {
+   "code": {
+    "type": "integer",
+    "example": 200,
+    "description": "HTTP status code"
+   },
+   "data": {
+    "type": "object",
+    "required": [
+     "task_id",
+     "status",
+     "created_time"
+    ],
+    "properties": {
+     "status": {
+      "enum": [
+       "not_started"
+      ],
+      "type": "string",
+      "example": "not_started",
+      "description": "Initial task status"
+     },
+     "task_id": {
+      "type": "string",
+      "example": "task-unified-1757165031-uyujaw3d",
+      "description": "Unique task identifier for status tracking"
+     },
+     "created_time": {
+      "type": "string",
+      "format": "date-time",
+      "example": "2025-11-12T10:30:00",
+      "description": "ISO 8601 timestamp when the task was created"
+     }
+    }
+   }
+  }
+ },
+ "examples": [
+  {
+   "mv": "V5_5",
+   "style": "Classical",
+   "title": "Peaceful Piano Meditation",
+   "prompt": "A calm and relaxing piano track with soft melodies",
+   "custom_mode": true,
+   "instrumental": true,
+   "style_weight": 0.65,
+   "negative_tags": "Heavy Metal, Upbeat Drums"
+  },
+  {
+   "mv": "V4",
+   "prompt": "Write a song about summer love and beach sunsets",
+   "custom_mode": false,
+   "instrumental": false
+  },
+  {
+   "mv": "V4_5PLUS",
+   "style": "Cinematic, Orchestral",
+   "title": "Dragon's Journey",
+   "prompt": "Epic orchestral soundtrack for a fantasy adventure",
+   "custom_mode": true,
+   "instrumental": true
+  }
+ ],
+ "supported_protocols": [],
+ "execution_mode": "async",
+ "supports_streaming": false,
+ "supports_callback": true,
+ "billing": {
+  "type": "fixed",
+  "unit": "request",
+  "credits": 20,
+  "input_credits": null,
+  "output_credits": null
+ },
+ "status": "stable"
+}

@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Stand-in `ffprobe`: the tests' media are JSON files saying what a real probe would report."""
+import json
+import sys
+
+path = sys.argv[-1]
+try:
+    spec = json.load(open(path))
+except Exception:
+    print("Invalid data found when processing input", file=sys.stderr)
+    sys.exit(1)
+streams = []
+if "width" in spec:
+    streams.append({"codec_type": "video", "codec_name": "h264", "width": spec["width"], "height": spec["height"],
+                    "avg_frame_rate": spec.get("fps", "30/1")})
+if spec.get("audio", True):
+    streams.append({"codec_type": "audio", "codec_name": spec.get("codec", "mp3"), "sample_rate": "48000"})
+print(json.dumps({"streams": streams, "format": {"format_name": spec.get("format", "mp3"),
+                                                   "duration": str(spec.get("duration", 8.0))}}))

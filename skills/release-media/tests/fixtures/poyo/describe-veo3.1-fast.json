@@ -1,0 +1,154 @@
+{
+ "model_id": "veo3.1-fast",
+ "tool_name": "poyo_veo3_1_fast",
+ "service_type": "generate",
+ "category": "img2vid",
+ "title": "veo3.1-fast",
+ "description": "Lite, fast, and high-quality video generation with Google's VEO 3.1. All models support text-to-video; fast and quality support image-to-video.",
+ "tags": [
+  "img2vid"
+ ],
+ "input_schema": {
+  "type": "object",
+  "required": [
+   "prompt"
+  ],
+  "properties": {
+   "prompt": {
+    "type": "string",
+    "example": "A cinematic video scene",
+    "description": "Generation prompt describing the desired output"
+   },
+   "duration": {
+    "enum": [
+     4,
+     6,
+     8
+    ],
+    "type": "integer",
+    "example": 8,
+    "description": "Video duration in seconds. VEO 3.1 models on this page use 8 seconds."
+   },
+   "image_urls": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "format": "uri"
+    },
+    "example": [],
+    "maxItems": 3,
+    "description": "Reference image URLs for image-to-video on supported models.\n\n- Supports public http/https URLs.\n\n- Maximum 3 images.\n\n- Frame mode: first image is the start frame, second image is the end frame.\n\n- Maximum file size: 10MB.\n\n- Supported formats: .jpeg, .jpg, .png, .webp.\n\n- `veo3.1-lite` does not support this parameter; do not pass `image_urls`."
+   },
+   "resolution": {
+    "enum": [
+     "720p",
+     "1080p",
+     "4k"
+    ],
+    "type": "string",
+    "default": "720p",
+    "example": "1080p",
+    "description": "Output resolution.\n\n- `720p`: Default.\n\n- `1080p`: Full HD.\n\n- `4k`: Ultra HD."
+   },
+   "aspect_ratio": {
+    "enum": [
+     "16:9",
+     "9:16"
+    ],
+    "type": "string",
+    "example": "16:9",
+    "description": "Video aspect ratio"
+   },
+   "generation_type": {
+    "enum": [
+     "frame",
+     "reference"
+    ],
+    "type": "string",
+    "example": "frame",
+    "description": "Video generation type.\n\n- `frame`: Frame-to-video (two images).\n\n- `reference`: Reference image-to-video (three images).\n\n- If omitted, inferred by `image_urls` count: 2 for `frame`, 3 for `reference`.\n\n- `veo3.1-quality` does not support `reference` mode.\n\n- `veo3.1-lite` does not support this parameter; do not pass `generation_type`."
+   }
+  },
+  "description": "Input parameters for generation"
+ },
+ "output_schema": {
+  "type": "object",
+  "required": [
+   "code",
+   "data"
+  ],
+  "properties": {
+   "code": {
+    "type": "integer",
+    "example": 200,
+    "description": "HTTP status code"
+   },
+   "data": {
+    "type": "object",
+    "required": [
+     "task_id",
+     "status",
+     "created_time"
+    ],
+    "properties": {
+     "status": {
+      "enum": [
+       "not_started"
+      ],
+      "type": "string",
+      "example": "not_started",
+      "description": "Initial task status"
+     },
+     "task_id": {
+      "type": "string",
+      "example": "task-unified-1757165031-uyujaw3d",
+      "description": "Unique task identifier for status tracking"
+     },
+     "created_time": {
+      "type": "string",
+      "format": "date-time",
+      "example": "2025-11-12T10:30:00",
+      "description": "ISO 8601 timestamp when the task was created"
+     }
+    }
+   }
+  }
+ },
+ "examples": [
+  {
+   "prompt": "Dolphins jumping in a bright blue ocean",
+   "duration": 8,
+   "aspect_ratio": "16:9"
+  },
+  {
+   "prompt": "A cinematic miniature city waking up at sunrise, realistic lighting, smooth camera motion",
+   "duration": 8,
+   "resolution": "720p",
+   "aspect_ratio": "16:9"
+  },
+  {
+   "prompt": "A high-detail aerial view of a coastal city at dusk",
+   "duration": 8,
+   "resolution": "4k",
+   "aspect_ratio": "16:9"
+  }
+ ],
+ "supported_protocols": [],
+ "execution_mode": "async",
+ "supports_streaming": false,
+ "supports_callback": true,
+ "billing": {
+  "type": "tiered",
+  "unit": "video",
+  "credits": null,
+  "formula": "resolution_credits[resolution]",
+  "input_credits": null,
+  "output_credits": null,
+  "resolution_credits": {
+   "4k": 60,
+   "720p": 36,
+   "1080p": 36
+  }
+ },
+ "status": "stable"
+}

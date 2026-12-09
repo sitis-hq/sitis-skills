@@ -1,0 +1,14 @@
+{
+ "task_id": "TASKFIXTURE0001",
+ "status": "succeeded",
+ "files": [
+  {
+   "file_url": "https://files.example.invalid/images/TASKFIXTURE0001/TASKFIXTURE0001.png",
+   "file_type": "image"
+  }
+ ],
+ "created_time": "2026-11-24T16:44:40",
+ "progress": 100,
+ "credits_amount": 10.58,
+ "raw_status": "finished"
+}

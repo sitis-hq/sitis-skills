@@ -1,0 +1,27 @@
+{
+  "what": "The overlay script and font pinned to Create Music Release's step 3 before they moved into this skill, kept to prove the move changed nothing (pixel identity).",
+  "fetched": "2026-12-09",
+  "how": "Read-only copies of the pin as the platform materialised it into a step-3 chat's files/ directory after the pin was made; all 30 and 29 materialised copies on the box had the same digests, and the sizes equal the pin rows' size_bytes. The pins' storage keys are left out: they name the owner's account.",
+  "files": {
+    "overlay-cover-text.py": {
+      "pinned_at": "2026-11-30T11:47:17Z",
+      "bytes": 1432,
+      "sha256": "6bdc3b0ce1883b783addcc1d0ba0f1d7111f13ed62c8212f6a46abf32383445d"
+    },
+    "BebasNeue.ttf": {
+      "pinned_at": "2026-11-23T23:46:01Z",
+      "bytes": 35004,
+      "sha256": "1551a5e5f8c3288fcb62dd7438525748e3e541d58683911392da95883bcbfa4e"
+    }
+  },
+  "output": {
+    "what": "The pinned overlay-cover-text.py drawing \"PERFORMER NAME\" onto the tests' 3000\u00d73000 gradient (tests/test_release_media.py `image`), read once; the digest of its decoded pixels, which no PNG encoder setting changes.",
+    "made_with": "Pillow 13.0.0, the version the worker's platform Python has under `python3 -I` (measured on the box 2026-12-09) and the steps' pin",
+    "mode": "RGB",
+    "size": [
+      3000,
+      3000
+    ],
+    "pixels_sha256": "5e7aa9c07a09578fa50598ea386331ac7e4f5b465625707c71fd18cf51391184"
+  }
+}

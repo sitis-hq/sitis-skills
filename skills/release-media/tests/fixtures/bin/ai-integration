@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Stand-in `ai-integration`: the template-record, chat and artifact verbs the tool calls, over files.
+
+Its answers have the real verbs' shapes (`{success, data}`; a lost condition is exit 2 with
+`ConflictError`; `await-reply` answers the first person message after `--since`).
+"""
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _state import load, log, save  # noqa: E402
+
+args = sys.argv[1:]
+
+
+def opt(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def ok(data):
+    print(json.dumps({"success": True, "command": args[0], "data": data}))
+    sys.exit(0)
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+cmd = args[0]
+recs = load("records.json", {})
+log("platform-env.jsonl", [cmd, os.environ.get("AI_SERVICE_URL")])
+
+
+def refuse(type_, message, code=None):
+    print(json.dumps({"success": False, "command": cmd,
+                      "error": {"type": type_, "message": message, **({"code": code} if code else {})}}))
+    sys.exit(2)
+
+
+# A test makes a memory write fail once by naming its key's prefix in `upsert-fails.json`.
+fails = load("upsert-fails.json", [])
+if cmd == "upsert-template-record" and any(opt("--key", "").startswith(f) for f in fails):
+    save("upsert-fails.json", [f for f in fails if not opt("--key", "").startswith(f)])
+    print(json.dumps({"success": False, "command": cmd,
+                      "error": {"type": "ServiceUnavailableError", "message": "the worker could not be reached"}}))
+    sys.exit(1)
+if cmd == "get-project-config":
+    # The run verb that reads a stored config through the worker: a secret is refused, an absent key is null.
+    key = opt("--key")
+    stored = load("config.json", {}).get(key)
+    # The worker's refusals, each with its code (the kind names which one a test wants).
+    kind = (stored or {}).get("kind")
+    if kind == "secret":
+        refuse("ValidationError", f"{key} is a secret", "WK_CONFIG_READ_SECRET")
+    if kind == "undeclared":
+        refuse("AuthorizationError", f"{key} is not a key this step was given", "WK_CONFIG_READ_NOT_GIVEN")
+    if kind == "worker-held":
+        refuse("AuthorizationError", f"{key} is held by the worker", "WK_CONFIG_READ_WORKER_HELD")
+    if kind == "other-project":
+        refuse("AuthorizationError", "A run reads the settings of its own project only", "WK_CONFIG_READ_OTHER_PROJECT")
+    if kind == "outside":
+        refuse("ValidationError", "This command works only inside a run")
+    ok({"project_id": opt("--project-id"), "key": key, "kind": "config",
+        "value": stored["value"] if stored else None, "locked_for_agents": bool(stored and stored.get("locked"))})
+elif cmd == "get-template-record":
+    ok(recs.get(opt("--key")))
+elif cmd == "query-template-records":
+    prefix = opt("--key-prefix")
+    ok([r for k, r in sorted(recs.items()) if k.startswith(prefix)][: int(opt("--limit", "500"))])
+elif cmd == "upsert-template-record":
+    key = opt("--key")
+    data = json.loads(Path(opt("--data-file")).read_text())
+    cur = recs.get(key)
+    if ("--if-absent" in args and cur is not None) or (
+        "--if-updated-at" in args and (cur is None or cur["updatedAt"] != opt("--if-updated-at"))
+    ):
+        print(json.dumps({"success": False, "command": cmd, "data": cur,
+                          "error": {"type": "ConflictError", "message": "The condition did not hold"}}))
+        sys.exit(2)
+    rec = {"key": key, "data": data, "updatedAt": now(), "specId": opt("--spec-id")}
+    recs[key] = rec
+    save("records.json", recs)
+    ok(rec)
+elif cmd == "send-message":
+    buttons = json.loads(Path(opt("--buttons-file")).read_text()) if opt("--buttons-file") else []
+    log("messages.jsonl", {"chat": opt("--chat-id"), "text": opt("--text"), "buttons": buttons, "at": now()})
+    ok({"id": "m-agent"})
+elif cmd == "await-reply":
+    since = opt("--since")
+    for r in load("replies.json", []):
+        if r.get("created_at", "9999") > since:
+            ok({"answered": True, "text": r["text"], "message_id": r.get("message_id", "m1"),
+                "author_id": r.get("author_id", "owner"), "created_at": r.get("created_at", "9999")})
+    ok({"answered": False})
+elif cmd == "list-step-artifacts":
+    ok({"instances": load("artifacts.json", [])})
+else:
+    print(json.dumps({"success": False, "error": {"type": "Unsupported", "message": cmd}}))
+    sys.exit(2)

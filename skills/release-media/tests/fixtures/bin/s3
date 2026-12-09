@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Stand-in `s3`: a directory for the run's storage; prints what the real command prints."""
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _state import STATE  # noqa: E402
+
+args = sys.argv[1:]
+root = STATE / "s3"
+root.mkdir(exist_ok=True)
+if args[0] == "upload":
+    src = Path(args[1])
+    name = args[args.index("--name") + 1] if "--name" in args else src.name
+    n = len(list(root.rglob("*"))) + 1
+    key = f"projects/p/chats/c/{n:03d}-{name}"
+    (root / key).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, root / key)
+    print(f"Uploaded {src}\nS3 Key: {key}")
+elif args[0] == "download":
+    shutil.copyfile(root / args[1], args[2])
+    print(f"Downloaded {args[1]}")
+elif args[0] == "presign-get":
+    print(f"https://stub.s3.example/{args[1]}?sig=x")
+else:
+    sys.exit(2)

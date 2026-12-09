@@ -1,0 +1,17 @@
+{
+ "task_id": "TASKFIXTURE0004",
+ "status": "succeeded",
+ "files": [
+  {
+   "timestampe_lyrics": {
+    "aligned_words": [
+     {"word": "la ", "success": true, "startS": 1.2, "endS": 1.5, "palign": 0},
+     {"word": "la", "success": true, "startS": 1.5, "endS": 1.9, "palign": 0}
+    ],
+    "waveform_data": [0.1, 0.4],
+    "hoot_cer": 0.05
+   }
+  }
+ ],
+ "progress": 100
+}

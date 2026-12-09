@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Stand-in `curl`: serves `https://fixtures.invalid/<absolute path>` from that path, as the provider's CDN.
+
+It accepts only the call the tool makes (`-o DEST URL`) and logs it, so a test sees what was fetched.
+"""
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _state import log  # noqa: E402
+
+args = sys.argv[1:]
+url, dest = args[-1], args[args.index("-o") + 1]
+log("fetches.jsonl", {"url": url, "args": args[:-1]})
+prefix = "https://fixtures.invalid"
+if not url.startswith(prefix + "/"):
+    print(f"curl: (6) Could not resolve host in {url}", file=sys.stderr)
+    sys.exit(6)
+shutil.copyfile(url[len(prefix):], dest)

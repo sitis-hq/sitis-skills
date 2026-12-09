@@ -33,4 +33,10 @@ is installed.
 | `music-lyrics-generate` | Create Music Release — "Create text content" |
 | `photorealistic-image-generation` | Create Music Release — "Create cover images", "Create music story shorts" |
 | `spotify-pitch` | Create Music Release — "Distribute single to DistroKid" |
+| `release-media` | Create Music Release — "Generate audio", "Create cover images", "Create music videos", "Create music story shorts", "Distribute video to YouTube", "Distribute single to DistroKid" |
 | `music-mix-assemble` | Create Music Mix — the assembly step (planned) |
+
+## Tests
+
+`python3 run_tests.py` runs every skill's `tests/`. There is no CI: run it before every push.
+`release-media`'s tests need Pillow 13.0.0, the version its steps pin.
