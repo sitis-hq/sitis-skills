@@ -229,9 +229,11 @@ is `not verified`, or a question to the owner.
   reads "Show fewer releases" (the capture's `toggle_text`) and no control loads more: the owner's rule,
   read on the live page by the dry scan of 2026-12-09 (`distrokid.WORDING`). A list of no rows is not
   proven whole while the page's words for an empty list are unknown. A row's title is the first line of
-  its link's text (title, format and artist on lines of their own); the artist is the account's when it
-  is shown as the name with spaces and case ignored ("NeonHearts" for "Neon Hearts"), any other name is
-  another artist. A match on the row's text alone, not
+  its link's text (title, format and artist on lines of their own); the artist is read from that last
+  line alone, never from words elsewhere in the row (a title, or a longer name such as "DJ Neon Hearts",
+  can hold the name's words), and is the account's when it equals the name with spaces and case ignored
+  ("NeonHearts" for "Neon Hearts"). Any other name is another artist, and a line shared with another
+  ("&", "x", "with", "and", a comma, a feature) is a credit: both are asked. A match on the row's text alone, not
   its title, is a question; so is an entry another release records, and any entry when another release
   has the same title. Only "absent" needs a whole list: a lone clean entry of the song, confirmed on its
   release page, is its listing on any list; it makes the release out, but no date is taken from it until

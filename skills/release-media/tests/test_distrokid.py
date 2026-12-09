@@ -29,8 +29,9 @@ A1, A2, A3 = ("A1A1A1A1-0000-4000-8000-000000000001", "A2A2A2A2-0000-4000-8000-0
 
 
 def row(uuid: str, title: str, artist: str = ARTIST, extra: str = "") -> dict:
-    return {"href": f"https://distrokid.com/dashboard/album/?albumuuid={uuid}", "link_text": title,
-            "text": f"{title}\n{artist}\n{extra}".strip()}
+    """A row in My Music's shape (title, format and artist on the link's lines), with `extra` beside it."""
+    return {"href": f"https://distrokid.com/dashboard/album/?albumuuid={uuid}",
+            "link_text": f"{title}\nSingle\n{artist}", "text": f"{title}\nSingle\n{artist}\n{extra}".strip()}
 
 
 def live_row(uuid: str, title: str, artist: str = ARTIST) -> dict:
@@ -230,6 +231,33 @@ class LiveShape(unittest.TestCase):
 class Match(unittest.TestCase):
     def rows(self, *rows: dict) -> list[dict]:
         return distrokid.read_list([page(list(rows))], ARTIST)["rows"]
+
+    # Review 5 (R5D-3): one DistroKid account holds several artists, so the artist is read from the row's
+    # own artist line, never from words anywhere in the row: the title, or a longer name, can hold them.
+    def neon(self, title: str, shown: str) -> list[dict]:
+        return distrokid.read_list([page([live_row(A1, title, shown)], "My Music\nNeon Hearts\nSign out")],
+                                   "Neon Hearts")["rows"]
+
+    def test_the_artists_name_in_the_title_is_not_the_artist(self):
+        got = distrokid.match("Neon Hearts Tribute", "Neon Hearts", self.neon("Neon Hearts Tribute", "Someone"))
+        self.assertEqual(got["result"], "ask")
+        self.assertTrue(any(r.startswith("artist") for r in got["reasons"]), got["reasons"])
+
+    def test_a_longer_name_built_on_the_artists_is_another_artist(self):
+        for shown in ("Neon Hearts Collective", "DJ Neon Hearts"):
+            got = distrokid.match("Night Bus", "Neon Hearts", self.neon("Night Bus", shown))
+            self.assertEqual(got["result"], "ask", shown)
+
+    def test_an_accounts_own_name_with_an_ampersand_is_still_its_artist(self):
+        rows = distrokid.read_list([page([live_row(A1, "Night Bus", "Salt & Ash")], "My Music\nSalt & Ash\nSign out")],
+                                   "Salt & Ash")["rows"]
+        self.assertEqual(distrokid.match("Night Bus", "Salt & Ash", rows)["result"], "listed")
+
+    def test_a_shared_artist_line_is_a_credit_and_asked(self):
+        for shown in ("Neon Hearts & Ava", "Neon Hearts x Ava", "Neon Hearts with Ava"):
+            got = distrokid.match("Night Bus", "Neon Hearts", self.neon("Night Bus", shown))
+            self.assertEqual(got["result"], "ask", shown)
+            self.assertTrue(any(r.startswith("credit") for r in got["reasons"]), (shown, got["reasons"]))
 
     def test_one_entry_of_the_song_by_the_artist_is_listed(self):
         got = distrokid.match("Night Bus", ARTIST, self.rows(row(A1, "Night Bus"), row(A2, "Night Buses")))

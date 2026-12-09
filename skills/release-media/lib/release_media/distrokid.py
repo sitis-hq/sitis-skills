@@ -61,6 +61,8 @@ STATE_WORDS = (
 NEAR_DATE_LINES = 4   # lines either side of the release date a state may be read from
 SHORT_LINE_WORDS = 8  # a longer line is a sentence (help text), not a status
 CREDIT = re.compile(r"\b(?:feat|ft|featuring)\b\.?", re.I)
+# An artist line naming more than one artist: a credit, never the account's artist alone.
+SHARED = re.compile(r"(?:^|\s)(?:&|x|with|and|feat\.?|ft\.?|featuring)(?:\s|$)|,", re.I)
 VERSION_WORDS = {"remix", "acoustic", "sped", "slowed", "live", "instrumental", "version", "edit", "remaster",
                  "remastered", "extended", "radio", "demo", "mix", "reverb", "nightcore", "karaoke", "cover"}
 MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
@@ -72,10 +74,11 @@ def _compact(text: str) -> str:
 
 
 def artist_shown(text: str, artist: str) -> bool:
-    """The artist is on this text: as its words, or as a line that is the name with spaces and case ignored.
+    """The artist is on this page: as its words, or as a line that is the name with spaces and case ignored.
 
-    DistroKid shows the account's artist as the account spells it ("NeonHearts" for "Neon Hearts"); any
-    other name ("Neon Heart", "N. Hearts") is another artist.
+    The page-level proof of the signed-in account only. DistroKid shows the account's artist as the
+    account spells it ("NeonHearts" for "Neon Hearts"). Whose a row is, `match` reads from the row's own
+    artist line alone, since the page's words may come from a title.
     """
     want = _compact(artist)
     return bool(want) and (_has_run(tokens(text), tokens(artist))
@@ -164,8 +167,11 @@ def row_of(raw: dict[str, Any]) -> dict[str, Any] | None:
     text = str(raw.get("text") or "")
     # The title link's text is the title, the format and the artist on lines of their own ("Night Bus /
     # Single / Test Artist"): the title is its first line.
-    title = _first_line(str(raw.get("link_text") or "")) or _first_line(text)
-    return {"albumuuid": m.group(1), "title": title, "text": text}
+    link = [line.strip() for line in str(raw.get("link_text") or "").splitlines() if line.strip()]
+    title = (link[0] if link else "") or _first_line(text)
+    # The artist is the link's last line, read only from a link that holds more than its title: a row
+    # whose artist line is not read has no artist, never one guessed from words elsewhere in the row.
+    return {"albumuuid": m.group(1), "title": title, "text": text, "artist": link[-1] if len(link) > 1 else None}
 
 
 def _first_line(text: str) -> str:
@@ -240,9 +246,19 @@ def match(title: str, artist: str, rows: list[dict[str, Any]]) -> dict[str, Any]
             why.append(f"title: the song's words are in this entry's text but its title reads {r['title']!r}")
             reasons += why
             continue
-        if not artist_shown(r["text"], artist):
-            why.append(f"artist: {r['title']!r} is not shown as {artist!r} (another artist or an alias)")
-        if CREDIT.search(r["title"]) or CREDIT.search(r["text"]):
+        # The row's own artist line, equal to the account's name with spaces and case ignored: the title or
+        # a longer name ("DJ Neon Hearts", "Neon Hearts Collective") can hold the name's words (review 5).
+        # Equality first: an account's own name may hold "&" or "and".
+        shown = r.get("artist")
+        if not shown:
+            why.append(f"artist: {r['title']!r} shows no artist line")
+        elif _compact(shown) == _compact(artist):
+            pass
+        elif SHARED.search(shown):
+            why.append(f"credit: {r['title']!r} is shown as {shown!r}, shared with another artist")
+        else:
+            why.append(f"artist: {r['title']!r} is shown as {shown!r}, not {artist!r} (another artist or an alias)")
+        if CREDIT.search(r["title"]):
             why.append(f"credit: {r['title']!r} credits another artist")
         rest = [t for t in tokens(r["title"]) if t not in song]
         if _version_suffix(rest, r["title"]):
