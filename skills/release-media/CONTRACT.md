@@ -205,7 +205,8 @@ is `not verified`, or a question to the owner.
   `uploads`, with a status row for every item), lists each video once, and holds at least as many
   public rows as the channel's own count (`videos` in `channels --mine`, which counts only its public
   ones); anything else is `UPLOADS_TRUNCATED`. YouTube's uploads playlist skips a video at a page
-  boundary, so `uploads` lists the union of reads with shifted page sizes. Every video the recipe's own
+  boundary however it is paged, so `uploads` completes a short list with the owner's own search
+  (`search.list` with `forMine`, each added id confirmed by `videos.list`). Every video the recipe's own
   records name (`publish:`, `youtube:`, `claim:upload:`) must be in the list: one missing is
   `UPLOADS_RECORDED_MISSING`, and the list is read again with `--require-ids <the ids>`, which asks for
   them by id. One YouTube then confirms it does not have on this channel (`videos.list` answers nothing,
@@ -254,9 +255,13 @@ is `not verified`, or a question to the owner.
 - **The title.** The title a release is read under is bound to the song. In “Create text content” it is
   the instance's name, which that step sets to the title the owner approved, before anything is read. In
   every later step it is Task 1's latest passed summary's `Title` row, and the instance's name and the
-  release record's title must equal it (as words); when they differ, or Task 1 has no `Title` row, the
-  owner is asked which title is the song's (buttons, once per set of titles, remembered) and nothing is
-  read until he has said (`TITLE_UNCONFIRMED`); a scheduled run asks nothing and stops.
+  release record's title must equal it (as words). When Task 1 has no `Title` row and the record has no
+  other title, the instance's name is the title (Task 1 names the instance after the song once its title
+  is known), unless it is still the name the platform gave: the recipe's name (a manual start), or that
+  name and the fire's date (a schedule's default pattern), or the recipe cannot be read to tell
+  (`find-spec-template`, this process's own template only). When the titles differ, or the name is such a
+  default, the owner is asked which title is the song's (buttons, once per set of titles, remembered) and
+  nothing is read until he has said (`TITLE_UNCONFIRMED`); a scheduled run asks nothing and stops.
 - **Questions.** A question is recorded only once its message was sent, and supersedes the older one of
   its subject then. Passing a superseded question's id is refused (`OFFER_SUPERSEDED`); a press on it
   still counts for the items only it listed. Each upload or entry is answered by the newest question

@@ -98,6 +98,15 @@ elif cmd == "get-spec-context":
               "artifacts": {"summary": f"|  |  |\n|---|---|\n| Title | {title} |\n| Style | Country |\n"
                                        "| Rhyme scheme | AABB |", "created_files": []}}] if title else []
     ok({"spec_id": spec.get("spec_id"), "spec_name": spec.get("spec_name"), "tasks": tasks})
+elif cmd == "find-spec-template":
+    # The recipe's own template is "Create Music Release" unless a test says otherwise; null refuses.
+    task = Path("current-task.md").read_text() if Path("current-task.md").exists() else ""
+    process = task.split("Process id", 1)[-1].split("`")[1] if "Process id" in task else None
+    found = load("templates.json", [{"specTemplateId": process, "name": "Create Music Release"}])
+    if found is None:
+        refuse("Unavailable", "the recipes could not be read")
+    needle = (opt("--name") or "").lower()
+    ok({"templates": [t for t in found if needle in t["name"].lower()]})
 elif cmd == "upsert-template-record":
     key = opt("--key")
     data = json.loads(Path(opt("--data-file")).read_text())

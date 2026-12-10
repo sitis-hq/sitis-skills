@@ -1130,8 +1130,32 @@ class Title(ScanCase):
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
         self.assertEqual((code, out["code"]), (2, "TITLE_UNCONFIRMED"), out)
 
-    def test_without_task_ones_title_the_name_is_not_taken_as_it_is(self):
+    # Task 1 names the instance after the song once its title is known (1.7a), so with no Title row and
+    # no recorded title the name is the title, unless it is still the name the platform gave: the
+    # recipe's name (a manual start), or that name and the fire's date (a schedule's default pattern).
+    def test_without_task_ones_title_or_a_record_the_instances_own_name_is_the_title(self):
         r = self.unrecorded("Glass Harbor", None)
+        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(r.records()[SCAN_KEY]["distrokid"]["title_tokens"], ["glass", "harbor"])
+        self.assertEqual(r.messages(), [])
+
+    def test_a_name_the_platform_gave_is_still_asked(self):
+        for name in ("Create Music Release", "Create Music Release · 12/10/2026", "Create Music Release 2026-12-10"):
+            with self.subTest(name=name):
+                r = self.unrecorded(name, None)
+                code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
+                self.assertEqual((code, out["code"]), (2, "TITLE_UNCONFIRMED"), out)
+
+    def test_when_the_recipes_name_cannot_be_read_the_name_is_asked(self):
+        r = self.unrecorded("Glass Harbor", None)
+        r.save("templates.json", None)  # find-spec-template refuses
+        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
+        self.assertEqual((code, out["code"]), (2, "TITLE_UNCONFIRMED"), out)
+
+    def test_a_recorded_title_other_than_the_name_is_still_asked_without_task_ones(self):
+        r = self.begun()
+        r.save("spec.json", {"spec_id": SPEC, "spec_name": "Glass Harbor", "title": None})
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
         self.assertEqual((code, out["code"]), (2, "TITLE_UNCONFIRMED"), out)
 

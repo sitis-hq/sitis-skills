@@ -31,7 +31,8 @@ listed uploads only, and `check_fresh` for an upload and for the story Shorts.
       --records-dir records/ --mix-stated <N> --profile-channel <profile:channel.channel_id> \
       --list-page p1.json [--list-page p2.json …] --artist "<MUSIC_PERFORMER_NAME>" \
       --records-py <youtube-records/scripts/records.py> [--release-media <release-media skill dir>] \
-      --out report.json [--release-page <Spec id>=page.json …] [--oracle oracle.json] [--today YYYY-MM-DD]
+      --out report.json [--release-page <Spec id>=page.json …] [--oracle oracle.json] [--today YYYY-MM-DD] \
+      [--recipe-name "<the release recipe's name>"]
 
 records/:      publish.json release.json mix.json claim-upload.json youtube.json (this recipe's memory, one
                `query-template-records --key-prefix <prefix> --limit 500` each, claim-upload.json under
@@ -144,6 +145,8 @@ def main() -> int:
     p.add_argument("--release-page", action="append", default=[], help="<Spec id>=<captured release page>")
     p.add_argument("--today", help="YYYY-MM-DD the release pages were read (default: today)")
     p.add_argument("--oracle")
+    p.add_argument("--recipe-name", help="the release recipe's own name: a release with no Title row is read "
+                                         "under its instance's name only when that is not the name the platform gave")
     a = p.parse_args()
     cmr = load_cmr(Path(a.release_media))
     from release_media import distrokid, exposure  # noqa: E402  (the skill's library, put on the path above)
@@ -201,6 +204,10 @@ def main() -> int:
         name, first = r.get("instance_name"), r.get("task_one_title")
         named = [t for t in (first, name, (release or {}).get("title")) if t and tokens(t)]
         agree = bool(first) and all(tokens(t) == tokens(first) for t in named)
+        if not first and name and all(tokens(t) == tokens(name) for t in named):
+            # As the real scan: with no Title row and no other recorded title, a name the platform did not
+            # give is the title (Task 1 names the instance after the song); unknown without --recipe-name.
+            agree = a.recipe_name is not None and not cmr.default_instance_name(name, a.recipe_name)
         title = first or name
         if not title or not tokens(title):
             sys.exit(f"{spec}: neither Task 1's title nor the instance's name has words")

@@ -1245,6 +1245,40 @@ def title_answer(ctx: RunContext, candidates: list[str]) -> str | None:
     return next((c for c in candidates if chosen and distrokid.tokens(c) == distrokid.tokens(chosen)), None)
 
 
+# What the platform names an instance until someone renames it: a manual start takes the recipe's name as
+# it is (createSpecFromTemplateWorkflow: `command.name ?? template.name`); a schedule's fire renders its
+# pattern, by default the recipe's name and the fire's date ("{{template.name}} · {{date.short}}", M/D/YYYY;
+# the database's older default "{{template.name}} {{date}}", YYYY-MM-DD; or the ISO time, {{ts}}).
+FIRE_DATE = re.compile(r"\s*(?:[·\-–—]\s*)?(?:\d{4}-\d{2}-\d{2}(?:T[0-9:.]+Z?)?|\d{1,2}/\d{1,2}/\d{4})\s*$")
+
+
+def default_instance_name(name: str, recipe_name: str, recipe_id: str | None = None) -> bool:
+    """Whether `name` is still one the platform gave this recipe's instance, so it says nothing of the song.
+    `recipe_name` is the recipe's name, or "" when the name is not this recipe's."""
+    base = FIRE_DATE.sub("", name).strip()
+    if not distrokid.tokens(base) or (recipe_id and base.lower() == recipe_id.lower()):
+        return True
+    return bool(recipe_name) and distrokid.tokens(base) == distrokid.tokens(recipe_name)
+
+
+def recipe_name(ctx: RunContext, name: str) -> str | None:
+    """This recipe's name when `name` (less a fire's date) finds it, "" when the name finds no template of
+    this process, None when the recipes cannot be read (then nothing is taken as the title). Found by name:
+    a step has no read of its template by id; only this process's own template counts."""
+    base = FIRE_DATE.sub("", name).strip()
+    if len(base) < 2:
+        return None
+    from release_media.proc import platform
+    try:
+        found = (platform(["find-spec-template", "--name", base, "--project-id", ctx.project_id, "--limit", "50"])
+                 or {}).get("templates") or []
+    except Refusal:
+        return None
+    own = [t.get("name") for t in found if t.get("specTemplateId") == ctx.process_id]
+    # Another template matched, or none did: the name is not this recipe's, so it is the person's.
+    return own[0] if own else ""
+
+
 def release_title(ctx: RunContext, release: dict[str, Any] | None) -> str:
     """The title a release is read under, bound to the song: never a name nothing checked.
 
@@ -1271,6 +1305,13 @@ def release_title(ctx: RunContext, release: dict[str, Any] | None) -> str:
             title, source = first or name, f"{TEXT_STEP}'s Title row and the instance's name"
         elif first and len(candidates) == 1:
             title, source = first, f"{TEXT_STEP}'s Title row"
+        elif (not first and len(candidates) == 1 and name and distrokid.tokens(name) == distrokid.tokens(candidates[0])
+              and (known := recipe_name(ctx, name)) is not None
+              and not default_instance_name(name, known, ctx.process_id)):
+            # No Title row, and no record says otherwise: Task 1 names the instance after the song once
+            # its title is known (1.7a), so a name the owner or Task 1 gave is the title; one the
+            # platform gave is not, and is asked.
+            title, source = name, "the instance's name (no Title row; Task 1 names the instance after the song)"
         else:
             title = title_answer(ctx, candidates)
             if title is None:

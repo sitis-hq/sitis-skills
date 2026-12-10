@@ -52,12 +52,12 @@ class DryScan(unittest.TestCase):
     def releases(self, items: list) -> None:
         (self.dir / "releases.json").write_text(json.dumps(items))
 
-    def scan(self, page: dict) -> dict:
+    def scan(self, page: dict, *extra: str) -> dict:
         (self.dir / "p1.json").write_text(json.dumps(page))
         argv = [sys.executable, str(SKILL / "scripts" / "dry_scan.py"), "--releases", "releases.json",
                 "--channels", "channels.json", "--uploads", "uploads.json", "--records-dir", "records",
                 "--mix-stated", "0", "--profile-channel", CHANNEL, "--list-page", "p1.json", "--artist", ARTIST,
-                "--records-py", str(RECORDS_PY), "--out", "report.json"]
+                "--records-py", str(RECORDS_PY), "--out", "report.json", *extra]
         p = subprocess.run(argv, cwd=self.dir, capture_output=True, text=True, timeout=120,
                            env={**os.environ, "STUB_STATE": str(self.dir / "state")})
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
@@ -98,6 +98,20 @@ class DryScan(unittest.TestCase):
         self.assertFalse(rows[S2]["title"]["agree"])
         self.assertEqual([d["spec"] for d in report["title_diffs"]], [S2])
         self.assertEqual(rows[S2]["title"]["read_under"], "Paper Moon")  # Task 1's, as a real scan asks to
+
+    def test_without_task_ones_title_or_a_record_a_renamed_instances_name_is_the_title(self):
+        self.releases([{"spec": S1, "instance_name": "Night Bus", "task_one_title": None, "audio_seconds": 200,
+                        "release": None},
+                       {"spec": S2, "instance_name": "Create Music Release · 12/10/2026", "task_one_title": None,
+                        "audio_seconds": 200, "release": None}])
+        report = self.scan(self.page(EXPANDED), "--recipe-name", "Create Music Release")
+        rows = self.by_spec(report)
+        self.assertEqual((rows[S1]["title"]["agree"], rows[S1]["title"]["read_under"]), (True, "Night Bus"))
+        self.assertFalse(rows[S2]["title"]["agree"])  # still the name the platform gave
+        self.assertEqual([d["spec"] for d in report["title_diffs"]], [S2])
+        # Without the recipe's name no name can be told from a default, so none is taken.
+        report = self.scan(self.page(EXPANDED))
+        self.assertEqual(sorted(d["spec"] for d in report["title_diffs"]), sorted([S1, S2]))
 
     def test_an_expanded_live_list_is_whole_and_its_rows_match(self):
         report = self.scan(self.page(EXPANDED, [live_row(A1, "Night Bus"), live_row(A2, "Paper Moon")]))
