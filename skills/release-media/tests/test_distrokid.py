@@ -318,6 +318,50 @@ def release(text: str, uuid: str = A1, status_text: str | None = None) -> dict:
     return {**page, "status_text": status_text} if status_text is not None else page
 
 
+# A release page in the live page's layout (the dry scan's second pass, 2026-12-10), with invented values:
+# the header card holds the release's facts, its status as a sentence and the "Edit Release" control; the
+# track list, the store count and the extras follow it, with banners that name other states.
+LIVE_HEADER = ["Night Bus", "TestArtist", "Record Label: Test Records", "Upload date: January 2, 2026",
+               "Preorder date: January 3, 2026", "Release date: January 9, 2026", "DistroKid UPC: 123456789012",
+               "Release tagged as generative AI", "Reviewed with ACRCloud.", "Learn more",
+               "This single was successfully processed and delivered to stores."]
+LIVE_REST = ["Track list", "Night Bus", "ISRC", "QZAAA2600001",
+             "Not all stores provide us with links.", "Delivered to 150 streaming platforms and stores",
+             "Add To More Stores", "A release that was rejected by a store is shown here."]
+
+
+def live_release(*, block: bool = True) -> dict:
+    page = {"url": f"https://distrokid.com/dashboard/album/?albumuuid={A1}", "status": 200,
+            "text": "\n".join(["Upload", "My Music"] + LIVE_HEADER + ["Edit Release"] + LIVE_REST + ["Sign out"]),
+            "rows": [], "has_next": False, "status_text": ""}
+    return {**page, "release_block": "\n".join(LIVE_HEADER + ["Edit Release"])} if block else page
+
+
+class LiveReleasePage(unittest.TestCase):
+    def test_the_live_pages_status_upc_and_store_count_are_read(self):
+        got = distrokid.read_release(live_release(), "TestArtist", TODAY)
+        self.assertEqual((got["verified"], got["state"], got["upc"], got["stores"], got["isrc"],
+                          got["release_date"], got["upload_date"]),
+                         (True, "live", "123456789012", 150, "QZAAA2600001", "2026-01-09", "2026-01-02"))
+
+    def test_without_the_header_card_the_state_is_not_guessed_from_the_page(self):
+        # An older capture has no header card: the status sentence lies beyond the lines next to the date,
+        # and the banner below names another state, so nothing is read from the page at large.
+        got = distrokid.read_release(live_release(block=False), "TestArtist", TODAY)
+        self.assertEqual((got["state"], got["upc"], got["stores"]), ("unknown", "123456789012", 150))
+
+    def test_the_capture_takes_the_header_card_around_the_release_date(self):
+        lines = [{"tag": "div", "children": [x]} for x in LIVE_HEADER]
+        card = {"tag": "div", "class": "album-header", "children": [
+            {"tag": "div", "children": lines[:6]}, {"tag": "div", "children": lines[6:]},
+            {"tag": "a", "href": "https://distrokid.com/edit/", "children": ["Edit Release"]}]}
+        rest = {"tag": "div", "children": [{"tag": "div", "children": [x]} for x in LIVE_REST]}
+        got = ListPage.capture(self, [{"tag": "div", "children": [card, rest]}])
+        self.assertIn("successfully processed and delivered to stores", got["release_block"])
+        self.assertNotIn("rejected", got["release_block"])
+        self.assertNotIn("Track list", got["release_block"])
+
+
 class ReleasePage(unittest.TestCase):
     FULL = "UPC: 123456789012\nISRC: QZABC2600001\nUploaded: February 15, 2026"
 

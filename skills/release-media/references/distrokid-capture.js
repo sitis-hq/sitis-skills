@@ -17,7 +17,12 @@
 //                the parser takes the list as whole only when this reads "Show fewer releases", that is
 //                once "Show all releases" was pressed (lib/release_media/distrokid.py, WORDING)
 //   status_text  the text of the page's status elements (class or id naming a status), where a release
-//                page shows its state; the parser reads a state only there or next to the release date
+//                page may show its state
+//   release_block  on a release page, the text of its header card: the smallest element around the
+//                "Release date" line that also holds the "Edit Release" control. The live page shows the
+//                release's state there as a sentence ("successfully processed and delivered to stores")
+//                some lines below the date; the parser reads a state from the status elements, else from
+//                this card, never from the page at large, whose banners name other states
 () => {
   // The same album ids the parser reads (lib/release_media/distrokid.py, ALBUM).
   const album = /albumuuid=([A-Za-z0-9-]{8,64})/;
@@ -53,6 +58,17 @@
     .map((el) => (el.innerText || "").trim())
     .filter((t) => t && t.length < 200)
     .join("\n");
+  // The release page's header card, found by the page's structure rather than by a count of lines.
+  const all = [...document.querySelectorAll("*")];
+  const dateEl = all.find((el) => /^\s*release date\b/i.test(el.innerText || "")
+    && ![...el.querySelectorAll("*")].some((k) => /^\s*release date\b/i.test(k.innerText || "")));
+  let card = null;
+  for (let up = dateEl; up && up !== document.body; up = up.parentElement) {
+    if ([...up.querySelectorAll("button, a")].some((b) => /^\s*edit release\s*$/i.test(b.innerText || ""))) {
+      card = up;
+      break;
+    }
+  }
   return {
     url: location.href,
     status: (nav && nav.responseStatus) || 0,
@@ -61,5 +77,6 @@
     has_next: next,
     toggle_text: toggle ? (toggle.innerText || "").trim() : "",
     status_text: statusText,
+    release_block: card ? (card.innerText || "").trim() : "",
   };
 }

@@ -18,8 +18,10 @@ list, an infinite scroll and a list still rendering look like a last page), and 
 proven while the page's words for it are unknown. Anything else is "not verified" with its reason,
 which is never read as "not listed".
 
-A state is read only from the page's status (the capture's `status_text`) or from short lines next to
-the release date, never from words anywhere on the page (help text and banners say "rejected" too); a
+A state is read only from the page's status (the capture's `status_text`), else from the release's header
+card (`release_block`: the element around the release date holding "Edit Release", where the live page
+says "successfully processed and delivered to stores"), else, for a capture without the card, from short
+lines next to the release date; never from words anywhere on the page (help text and banners say "rejected" too); a
 listing whose state is not shown is `unknown`, still listed and so still out.
 
 The words a state is read from are DistroKid's as far as they are known without its help pages (they
@@ -286,12 +288,23 @@ def read_release(page: dict[str, Any], artist: str, today: str) -> dict[str, Any
     released = parse_date(_labelled(text, r"release date") or "")
     if not released:
         return {"verified": False, "reason": "the page shows no release date: it is not a release page"}
-    upc = _labelled(text, "UPC")
+    upc = _labelled(text, r"(?:DistroKid\s+)?UPC")  # the live page labels it "DistroKid UPC:"
     isrc = _labelled(text, "ISRC")
     upc = upc if upc and re.fullmatch(r"\d{12,14}", upc) else None
     isrc = isrc.upper() if isrc and re.fullmatch(r"[A-Za-z]{2}[A-Za-z0-9]{3}\d{7}", isrc) else None
     status_text = page.get("status_text")
-    scope = str(status_text) if isinstance(status_text, str) and status_text.strip() else _near_date(text)
+    # Where the state is read: the page's status elements; else the release's own header card (the
+    # capture's `release_block`, the smallest element around the release date that holds the "Edit
+    # Release" control), which on the live page holds the status as a sentence some lines below the date;
+    # else, for a capture without the card, the short lines next to the date. Never the page at large,
+    # whose banners and help text name other states.
+    block = page.get("release_block")
+    if isinstance(status_text, str) and status_text.strip():
+        scope = str(status_text)
+    elif isinstance(block, str) and block.strip():
+        scope = block
+    else:
+        scope = _near_date(text)
     named = [name for name, rx in STATE_WORDS if rx.search(scope)]
     if not named:
         state = "unknown"  # no state shown: listed, so out, and nothing guessed from the date or the codes
@@ -301,14 +314,16 @@ def read_release(page: dict[str, Any], artist: str, today: str) -> dict[str, Any
         state = "unknown"
     else:
         state = named[0]
-    stores = re.search(r"\b(\d+)\s+stores?\b", text, re.I)
+    stores = re.search(r"\bdelivered to (\d+) (?:streaming platforms and )?stores\b", text, re.I) or \
+        re.search(r"\b(\d+)\s+stores?\b", text, re.I)
     store_release = None
     if re.search(r"\bsame (?:moment|time) worldwide\b|\bworldwide at the same\b", text, re.I):
         store_release = "worldwide"
     elif re.search(r"\bmidnight local\b|\blocal (?:release )?time\b", text, re.I):
         store_release = "local"
     return {"verified": True, "reason": None, "state": state, "release_date": released,
-            "upload_date": parse_date(_labelled(text, r"(?:uploaded|submitted)(?: on)?") or ""),
+            # "Upload date:" on the live page; a bare "Upload" is its navigation link, never a label.
+            "upload_date": parse_date(_labelled(text, r"(?:upload date|uploaded(?: on)?|submitted(?: on)?)") or ""),
             "upc": upc, "isrc": isrc, "stores": int(stores.group(1)) if stores else None,
             "store_release": store_release, "albumuuid": m.group(1) if m else None}
 
