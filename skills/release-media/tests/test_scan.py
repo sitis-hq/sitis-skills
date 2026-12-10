@@ -414,14 +414,37 @@ class YouTube(ScanCase):
         code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], also=("rrrrrrrrrr1",)))
         self.assertEqual(code, 0, out)
 
-    def test_a_recorded_video_youtube_does_not_have_on_this_channel_stops_the_scan(self):
+    def test_another_releases_recorded_video_youtube_no_longer_has_does_not_stop_this_one(self):
+        # A video deleted from the channel, or another channel's, leaves its record behind: that is the
+        # recorded release's question, never a reason to stop the channel's every release.
         r = self.begun()
-        r.put("publish:rrrrrrrrrr1", {"video_id": "rrrrrrrrrr1", "release": SPEC})
-        files = r.youtube_files([cand("aaaaaaaaaa1")], required={"asked": ["rrrrrrrrrr1"], "added": [],
-                                                                 "other_channel": [], "gone": ["rrrrrrrrrr1"]})
+        r.put("publish:rrrrrrrrrr1", {"video_id": "rrrrrrrrrr1", "release": OTHER_SPEC})
+        r.put("publish:rrrrrrrrrr2", {"video_id": "rrrrrrrrrr2", "release": OTHER_SPEC})
+        files = r.youtube_files([cand("aaaaaaaaaa1")], required={"asked": ["rrrrrrrrrr1", "rrrrrrrrrr2"], "added": [],
+                                                                 "other_channel": ["rrrrrrrrrr2"], "gone": ["rrrrrrrrrr1"]})
         code, out = r.cmr("scan", "youtube", *files)
-        self.assertEqual((code, out["code"]), (2, "RECORDED_VIDEO_GONE"), out)
-        self.assertIn("rrrrrrrrrr1", out["error"])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("recorded_gone", r.records()[SCAN_KEY]["youtube"])
+
+    def test_this_releases_recorded_video_youtube_no_longer_has_is_asked_about_this_release(self):
+        for where in ("gone", "other_channel"):
+            r = self.begun()
+            r.put("publish:rrrrrrrrrr1", {"video_id": "rrrrrrrrrr1", "release": SPEC})
+            required = {"asked": ["rrrrrrrrrr1"], "added": [], "other_channel": [], "gone": []}
+            required[where] = ["rrrrrrrrrr1"]
+            files = r.youtube_files([cand("aaaaaaaaaa1")], required=required)
+            code, out = r.cmr("scan", "youtube", *files)
+            self.assertEqual(code, 0, out)
+            part = r.records()[SCAN_KEY]["youtube"]
+            self.assertEqual((part["verified"], part["recorded_gone"]), (False, ["rrrrrrrrrr1"]), where)
+            self.assertIn("rrrrrrrrrr1", part["questions"]["open"])
+            choice = next(c for c in out["choices"] if c["action"] == "video-gone")
+            self.assertEqual(choice["subject"], "rrrrrrrrrr1")
+            r.replies(choice["label"])
+            code, out = r.cmr("scan", "youtube", *files, "--answers", out["offer"])
+            self.assertEqual(code, 0, out)
+            part = r.records()[SCAN_KEY]["youtube"]
+            self.assertEqual((part["verified"], "recorded_gone" in part), (True, False), where)
 
     def test_uploads_without_a_row_for_every_item_are_refused(self):
         r = self.begun()

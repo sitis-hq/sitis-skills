@@ -169,8 +169,10 @@ def main() -> int:
     report: dict = {"read_at": now, "records": {"own": len(own), "mix_recipe": len(mix), "mix_stated": int(a.mix_stated)}}
 
     mine = (channels.get("channels") or [{}])[0]
+    lost: list[str] = []
+    by_video = cmr.video_releases(own)
     try:
-        cmr.check_uploads(uploads, mine, a.profile_channel, cmr.recorded_video_ids(own))
+        lost = cmr.check_uploads(uploads, mine, a.profile_channel, cmr.recorded_video_ids(own))
         report["channel"] = {"ok": True, "channel_id": mine.get("channel_id"), "stated": mine.get("videos"),
                              "items": len(uploads.get("items") or []), "videos": len(uploads.get("videos") or []), "truncated": uploads.get("truncated")}
         yt_ok = True
@@ -222,8 +224,13 @@ def main() -> int:
                 anchor = (datetime.fromisoformat(anchor_s[:10]).replace(tzinfo=timezone.utc) if anchor_s
                           else datetime.now(timezone.utc))
                 got = cmr.classify_youtube(match, uploads.get("videos") or [], {}, anchor, spec)
-                yt_part = {"verified": not got["questions"] and not got["unknown"], "as_of": now,
+                # As the real scan: a video this release's records name that YouTube no longer has on the
+                # channel is the owner's question about this release, which stays not verified.
+                gone = [v for v in lost if spec in by_video.get(v, set())]
+                yt_part = {"verified": not got["questions"] and not got["unknown"] and not gone, "as_of": now,
                            "public": got["public"], "scheduled": got["scheduled"]}
+                if gone:
+                    row["youtube_question"] = {"recorded_video_gone": gone}
                 row["youtube"] = {
                     "public": [v["video_id"] for v in got["public"]],
                     "scheduled": [v["video_id"] for v in got["scheduled"]],

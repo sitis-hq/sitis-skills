@@ -208,8 +208,10 @@ is `not verified`, or a question to the owner.
   boundary, so `uploads` lists the union of reads with shifted page sizes. Every video the recipe's own
   records name (`publish:`, `youtube:`, `claim:upload:`) must be in the list: one missing is
   `UPLOADS_RECORDED_MISSING`, and the list is read again with `--require-ids <the ids>`, which asks for
-  them by id; one YouTube then does not have on this channel is `RECORDED_VIDEO_GONE`, the owner's to
-  correct. The tool runs
+  them by id. One YouTube then confirms it does not have on this channel (`videos.list` answers nothing,
+  or another channel's) is asked about, the release its record names only (`video-gone`: read it from
+  the channel as it is now): that release stays not verified until the owner answers, and every other
+  release is read as usual. An id `videos.list` could not answer about fails the uploads read. The tool runs
   youtube-records' `match-uploads` itself: the release's bound title (below), the song's own length (the approved audio's record, or the latest passed audio
   run's file, measured) and every record that can own a video, this recipe's (`publish:`, `release:`,
   `mix:`, `claim:upload:`, `youtube:`; of the claims only an upload's names a video, and the scans' own

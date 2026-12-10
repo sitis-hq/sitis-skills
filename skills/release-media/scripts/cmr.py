@@ -1833,6 +1833,7 @@ def run_matcher(records_py: str, argv: list[str]) -> dict[str, Any]:
 
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+UUID_KEY_PART = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 # The records whose videos are this channel's uploads: the recipe's own (a Mix's are its own recipe's).
 RECORDED_PREFIXES = ("publish:", "youtube:", "claim:upload:")
 
@@ -1857,12 +1858,28 @@ def recorded_video_ids(recs: list[dict[str, Any]]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def video_releases(recs: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Each video id the recipe's own records name → the releases those records name (pure)."""
+    out: dict[str, set[str]] = {}
+    for e in recs:
+        key = str(e.get("key") or "")
+        if not key.startswith(RECORDED_PREFIXES):
+            continue
+        data = e.get("data") if isinstance(e.get("data"), dict) else {}
+        named = {v for v in (data.get("release"), data.get("spec")) if isinstance(v, str) and v} | \
+            {part for part in key.split(":") if UUID_KEY_PART.fullmatch(part)}
+        for vid in recorded_video_ids([e]):
+            out.setdefault(vid, set()).update(named)
+    return out
+
+
 def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel: str,
-                  recorded: list[str]) -> None:
+                  recorded: list[str]) -> list[str]:
     """The channel's list is the profile's channel and whole, or nothing is read from it (pure: the dry scan too).
 
     `channel_row` is the token's own channel, the first row of `data_api.py channels --mine`; `recorded`
-    every video id the recipe's own records name.
+    every video id the recipe's own records name. Returns the recorded ids YouTube no longer has on this
+    channel: each is the question of the release its record names, never the channel's.
     """
     mine = channel_row.get("channel_id")
     if mine != channel or uploads.get("channel_id") != channel:
@@ -1908,18 +1925,17 @@ def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel:
     # again). Each must be in the list: one no read listed is asked by id, and one YouTube then does not
     # have on this channel is the owner's to settle, never read as "not out".
     required = uploads.get("required") if isinstance(uploads.get("required"), dict) else {}
-    lost = [v for v in required.get("gone") or [] if v in recorded] + \
-        [v for v in required.get("other_channel") or [] if v in recorded]
-    if lost:
-        raise Refusal("RECORDED_VIDEO_GONE", f"the records name {', '.join(lost)}, which YouTube no longer has on "
-                      "this channel (deleted, or another channel's): the owner corrects those records; nothing "
-                      "is read until then")
+    # One videos.list confirmed absent, or on another channel: a stale record of one release, which must
+    # not stop the channel's every release. An id videos.list could not answer about never gets here: its
+    # error fails the uploads read itself.
+    lost = [v for v in recorded if v in set(required.get("gone") or []) | set(required.get("other_channel") or [])]
     have = set(ids)
-    missing = [v for v in recorded if v not in have]
+    missing = [v for v in recorded if v not in have and v not in lost]
     if missing:
         raise Refusal("UPLOADS_RECORDED_MISSING", f"the records name {len(missing)} videos no read of the "
                       f"uploads listed: list it again with `data_api.py uploads --mine --max 5000 --with-stats "
                       f"--require-ids {','.join(missing)}`, then scan again")
+    return lost
 
 
 def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
@@ -1940,7 +1956,8 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     mine = (read_json_file(a.channels_file, "--channels-file").get("channels") or [{}])[0]
     uploads = read_json_file(a.uploads_file, "--uploads-file")
     own, mix_recs = matcher_record_parts(ctx)
-    check_uploads(uploads, mine, channel, recorded_video_ids(own))
+    lost = check_uploads(uploads, mine, channel, recorded_video_ids(own))
+    by_video = video_releases(own)
     items = uploads.get("items") or []
     videos = uploads.get("videos") or []
     release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
@@ -1963,6 +1980,12 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     got = classify_youtube(match, videos, answers, nearby_anchor(ctx, release), ctx.spec_id)
     public, scheduled, private, unknown, questions, writes, nearby = (
         got[k] for k in ("public", "scheduled", "private", "unknown", "questions", "writes", "nearby_unmatched"))
+    # A video this release's records name that YouTube no longer has on the channel (deleted, or another
+    # channel's): this release's state is the owner's to say, so it is asked and stays not verified until
+    # he answers; another release's such video is that release's question.
+    gone = [v for v in lost if ctx.spec_id in by_video.get(v, set())
+            and answers.get(v, {}).get("action") != "video-gone"]
+    questions = questions + [{"video_id": v, "gone": True} for v in gone]
     out: dict[str, Any] = {}
     asked = None
     # A question is sent only when something no question lists must be asked: an upload an open question
@@ -1980,12 +2003,23 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
         scan_claim_holds(ctx, scan_record(ctx)[0])
         choices = []
         for c in to_ask:
+            if c.get("gone"):
+                choices.append({"label": f"The recorded video {c['video_id']} is no longer {title}'s: read {title} "
+                                "from the channel as it is now", "action": "video-gone", "subject": c["video_id"]})
+                continue
             name = f"{c.get('title')} ({c['video_id']}, {round(c.get('duration_s') or 0)} s)"
             choices += [{"label": f"{name} is {title}", "action": "is-song", "subject": c["video_id"]},
                         {"label": f"{name} is not {title}", "action": "not-song", "subject": c["video_id"]}]
-        choices.append({"label": f"None of these is {title}", "action": "none-of-these", "subject": "*"})
-        text = (f"{title}: these uploads of the channel could be this song, and the tool does not guess which. "
-                "Press one button per video, or None of these.")
+        if any(not c.get("gone") for c in to_ask):
+            choices.append({"label": f"None of these is {title}", "action": "none-of-these", "subject": "*"})
+            text = (f"{title}: these uploads of the channel could be this song, and the tool does not guess which. "
+                    "Press one button per video, or None of these.")
+        else:
+            text = f"{title}:"
+        if any(c.get("gone") for c in to_ask):
+            text += (f" the records name {', '.join(c['video_id'] for c in to_ask if c.get('gone'))} as this "
+                     "release's, and YouTube no longer has it on the channel (deleted, or another channel's). "
+                     "Until you answer, this release stays not verified; the others are read as usual.")
         if any(c.get("same_title_release") for c in to_ask):
             text += f" Another release is also called {title}: " + to_ask[0].get("same_title_release", "") + "."
         asked = offer_questions(ctx, "scan:youtube", text, choices)
@@ -1993,7 +2027,7 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     part = {"verified": not questions and not unknown, "as_of": records.now_iso(), "channel_id": channel,
             "title_tokens": distrokid.tokens(title),
             "uploads_read": len(items), "public": public, "scheduled": scheduled, "private": private,
-            "unknown": unknown, "nearby_unmatched": nearby,
+            "unknown": unknown, "nearby_unmatched": nearby, "recorded_gone": gone or None,
             "excluded": match.get("excluded") or [], "read_in": made_in(ctx),
             "questions": {"offer": (asked or {}).get("offer") or a.answers or waiting_on or old_offer,
                           "open": [c["video_id"] for c in questions]} if questions else None}
