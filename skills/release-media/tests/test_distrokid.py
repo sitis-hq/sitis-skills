@@ -14,6 +14,7 @@ its "Show all releases" button reads "Show fewer releases" with nothing more to 
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -318,16 +319,19 @@ def release(text: str, uuid: str = A1, status_text: str | None = None) -> dict:
     return {**page, "status_text": status_text} if status_text is not None else page
 
 
-# A release page in the live page's structure, as the third dry-scan pass's page snapshot shows it
-# (2026-12-10), with invented values. The header holds two branches: the release's facts (title, artist,
-# labelled lines) and the status branch, in which the status sentence (after an icon) and the "Edit Release"
-# link share one parent; the track list and the extras follow in the same header, so any ancestor of the
-# date that holds the link is the whole header, about 2,700 characters on the live page.
+# A release page in the live page's structure, with invented values. The structure is DistroKid's own, read
+# from the live DOM of every release page of the account on 2026-12-10 (all alike): the release's status is a
+# card, `div.message-section.card`, holding the status sentence in a child whose class names the state
+# (`div.allGoodInStores`) and `div#editReleaseDiv` with the `a#js-review-album-button` link "Edit Release";
+# a plain `div` wraps the card, and `div.mobileFullBleed` with the track list follows. Earlier fixtures were
+# built from the third pass's accessibility snapshot, which leaves such unnamed wrappers out, so the capture
+# read the link's own parent (the fourth pass: "Edit Release" alone) and every state stayed unknown.
 ICON = "\ue900"
 FACTS = ["Night Bus", "TestArtist", "Record Label: Test Records", "Upload date: January 2, 2026",
          "Preorder date: January 3, 2026", "Release date: January 9, 2026", "DistroKid UPC: 123456789012"]
 DELIVERED = "This single was successfully processed and delivered to stores."
-EDIT = "\u00a0Edit Release\u00a0"
+EDIT = "Edit Release"
+LIVE_CLASS = "allGoodInStores"
 REST = ["Track list", "1", "Night Bus", "ISRC", "QZAAA2600001", "Not all stores provide us with links.",
         "Delivered to 150 streaming platforms and stores", "Add To More Stores",
         "A release that was rejected by a store is shown here."]
@@ -338,29 +342,35 @@ def div(*children, **attrs) -> dict:
 
 
 def edit_link() -> dict:
-    return {"tag": "a", "href": "https://distrokid.com/dashboard/album/edit/?albumuuid=x",
-            "children": [{"tag": "span", "children": [ICON]}, EDIT]}
+    return {"tag": "a", "id": "js-review-album-button", "class": "buttonSmall dashboard-button",
+            "href": "https://distrokid.com/dashboard/album/edit/?albumuuid=x", "children": [EDIT]}
 
 
-def live_dom(*, title: str = "Night Bus", status: str = DELIVERED, link: str = "status") -> list:
-    """The page as nested elements. `link`: "status" (beside the sentence, as live), "title" (inside the
-    title's branch), "none" (absent), "header" (a direct child of the whole header), or "two" (beside the
-    sentence and again in the header)."""
+def live_dom(*, title: str = "Night Bus", status: str = DELIVERED, status_class: str = LIVE_CLASS,
+             card: str = "card", links: int = 1, card_holds: str = "") -> list:
+    """The page as nested elements, after the live DOM. `card`: "card" (`div.message-section.card`, as live)
+    or "plain" (the same elements without the card's class). `links`: how many `#js-review-album-button`
+    the page has (the second in the track list). `card_holds`: "title" or "tracks" put into the card too."""
     facts = div(div(title), div(FACTS[1]), div(*[div(x) for x in FACTS[2:]]))
-    if link == "title":
-        facts = div(div(title), div(FACTS[1]), edit_link(), div(*[div(x) for x in FACTS[2:]]))
-    status_branch = div(div(div(ICON), div(status)), *([edit_link()] if link in ("status", "two") else []))
-    rest = div(*[div(x) for x in REST])
-    header = div(facts, div(status_branch, rest), *([edit_link()] if link in ("header", "two") else []))
+    rest = div(*[div(x) for x in REST], *[div(edit_link()) for _ in range(max(0, links - 1))],
+               **{"class": "mobileFullBleed"})
+    inside = [div(status, **{"class": status_class}), *([div(edit_link(), id="editReleaseDiv")] if links else [])]
+    if card_holds == "title":
+        inside.insert(0, div(title))
+    if card_holds == "tracks":
+        inside.append(div(*[div(x) for x in REST * 3]))
+    status_card = div(*inside, **({"class": "message-section card"} if card == "card" else {}))
     nav = div({"tag": "a", "href": "https://distrokid.com/mymusic/", "children": ["My Music"]})
-    return [nav, header]
+    return [nav, div(div(facts, div(status_card), rest), id="content")]
 
 
-def live_release(*, title: str = "Night Bus", status: str = DELIVERED, block: str | None = None) -> dict:
+def live_release(*, title: str = "Night Bus", status: str = DELIVERED, block: str | None = None,
+                 status_class: str | None = LIVE_CLASS) -> dict:
     lines = ["Upload", "My Music", title] + FACTS[1:] + [status, EDIT] + REST + ["Sign out"]
     page = {"url": f"https://distrokid.com/dashboard/album/?albumuuid={A1}", "status": 200,
             "text": "\n".join(lines), "rows": [], "has_next": False, "status_text": ""}
-    return {**page, "status_block": f"{status}\n{EDIT}" if block is None else block}
+    page["status_block"] = f"{status}\n{EDIT}" if block is None else block
+    return page | ({"status_class": status_class} if status_class is not None else {})
 
 
 class LiveReleasePage(unittest.TestCase):
@@ -373,9 +383,19 @@ class LiveReleasePage(unittest.TestCase):
                           got["release_date"], got["upload_date"]),
                          (True, "live", "123456789012", 150, "QZAAA2600001", "2026-01-09", "2026-01-02"))
 
-    def test_a_status_sentence_naming_a_fix_reads_needs_fix(self):
-        self.assertEqual(self.read(status="This single needs your attention: action required.")["state"],
-                         "needs_fix")
+    # The card's class is the structured signal beside the sentence: `live` needs both, and the classes of
+    # other states are not known, so they are never guessed (from the sentence or the class).
+    def test_live_needs_the_cards_class_and_its_sentence_to_agree(self):
+        cases = {("allGoodInStores", "This single needs your attention: action required."): "unknown",
+                 ("needsAttention", DELIVERED): "unknown",
+                 ("needsAttention", "This single needs your attention: action required."): "unknown",
+                 ("allGoodInStores otherState", DELIVERED): "unknown",
+                 ("", DELIVERED): "unknown",
+                 (None, DELIVERED): "unknown",
+                 ("allGoodInStores", DELIVERED): "live"}
+        for (cls, status), want in cases.items():
+            with self.subTest(cls=cls, status=status):
+                self.assertEqual(self.read(status=status, status_class=cls)["state"], want)
 
     def test_a_status_block_of_more_than_the_sentence_leaves_the_state_unknown(self):
         for block in (f"Night Bus\nTestArtist\n{DELIVERED}\n{EDIT}",
@@ -428,27 +448,51 @@ class LiveReleasePage(unittest.TestCase):
         got = distrokid.read_release(page, "TestArtist", TODAY)
         self.assertEqual((got["upc"], got["isrc"]), ("123456789012", "QZAAA2600001"))
 
-    # The capture, run over the snapshot's structure.
-    def test_the_capture_takes_the_edit_release_links_own_parent(self):
+    # The capture, run over the live DOM's structure.
+    def capture_read(self, **kw) -> tuple[dict, dict]:
+        got = ListPage.capture(self, live_dom(**kw))
+        page = live_release(title=kw.get("title", "Night Bus")) | {
+            "status_block": got["status_block"], "status_class": got["status_class"]}
+        return got, distrokid.read_release(page, "TestArtist", TODAY)
+
+    def test_the_capture_takes_the_status_card_and_its_class(self):
+        got, read = self.capture_read()
+        self.assertEqual(got["status_block"].splitlines(), [DELIVERED, EDIT])
+        self.assertEqual((got["status_class"], read["state"]), (LIVE_CLASS, "live"))
+
+    def test_an_unknown_class_on_the_card_gives_no_state(self):
+        got, read = self.capture_read(status_class="newStatusWeDoNotKnow")
+        self.assertEqual((got["status_class"], read["state"]), ("newStatusWeDoNotKnow", "unknown"))
+
+    def test_a_card_that_also_holds_the_title_gives_no_state(self):
+        self.assertEqual(self.capture_read(title="Rejected", card_holds="title")[1]["state"], "unknown")
+
+    def test_a_card_over_300_characters_gives_no_block(self):
+        got, read = self.capture_read(card_holds="tracks")
+        self.assertEqual((got["status_block"], read["state"]), ("", "unknown"))
+
+    def test_no_control_or_two_give_no_block(self):
+        for links in (0, 2):
+            with self.subTest(links=links):
+                got, read = self.capture_read(links=links)
+                self.assertEqual((got["status_block"], got["status_class"], read["state"]), ("", "", "unknown"))
+
+    # Without the card's class the text walk-up is the fallback: the first ancestor of the control holding
+    # more than it. It finds the sentence, but with no class `live` is not read.
+    def test_without_the_card_the_walk_up_finds_the_sentence_but_states_nothing(self):
+        got, read = self.capture_read(card="plain")
+        self.assertEqual((got["status_block"].splitlines(), got["status_class"], read["state"]),
+                         ([DELIVERED, EDIT], "", "unknown"))
+
+    def test_the_controls_ancestors_are_described_without_their_text(self):
         got = ListPage.capture(self, live_dom())
-        self.assertEqual([x.strip(" \u00a0" + ICON) for x in got["status_block"].splitlines() if x.strip(" \u00a0" + ICON)],
-                         [DELIVERED, "Edit Release"])
-        page = live_release() | {"status_block": got["status_block"], "status_text": got["status_text"]}
-        self.assertEqual(distrokid.read_release(page, "TestArtist", TODAY)["state"], "live")
-
-    def test_a_link_whose_parent_holds_the_title_gives_no_state(self):
-        got = ListPage.capture(self, live_dom(title="Rejected", link="title"))
-        page = live_release(title="Rejected") | {"status_block": got["status_block"]}
-        self.assertEqual(distrokid.read_release(page, "TestArtist", TODAY)["state"], "unknown")
-
-    def test_a_page_without_the_link_gives_no_block(self):
-        self.assertEqual(ListPage.capture(self, live_dom(link="none"))["status_block"], "")
-
-    def test_two_controls_give_no_block(self):
-        self.assertEqual(ListPage.capture(self, live_dom(link="two"))["status_block"], "")
-
-    def test_a_link_whose_parent_is_the_whole_header_gives_no_block(self):
-        self.assertEqual(ListPage.capture(self, live_dom(link="header"))["status_block"], "")
+        path = got["status_path"]
+        self.assertEqual([set(x) for x in path], [{"tag", "id", "class", "text_length"}] * 5)
+        self.assertEqual([(x["tag"], x["id"], x["class"]) for x in path[:2]],
+                         [("div", "editReleaseDiv", ""), ("div", "", "message-section card")])
+        self.assertEqual(path[1]["text_length"], len(f"{DELIVERED}\n{EDIT}"))
+        self.assertNotIn("Night Bus", json.dumps(path))
+        self.assertEqual(ListPage.capture(self, live_dom(links=0))["status_path"], [])
 
 
 class ReleasePage(unittest.TestCase):

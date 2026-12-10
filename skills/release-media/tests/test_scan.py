@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_distrokid import A1, A2, A3, ARTIST, COLLAPSED, DELIVERED, EDIT, page, release, row  # noqa: E402
+from test_distrokid import A1, A2, A3, ARTIST, COLLAPSED, DELIVERED, EDIT, LIVE_CLASS, page, release, row  # noqa: E402
 from test_release_media import FIX, MIX, RUN_ID, SPEC, Run, RunCase  # noqa: E402
 
 PROFILE_TEMPLATE = "55555555-5555-4555-8555-555555555555"
@@ -1236,9 +1236,9 @@ class ReleaseText:
 
 
 def live_page() -> dict:
-    """A live release page: its state is the status sentence beside "Edit Release", as the live page shows
-    it; a page without that block states nothing (test_distrokid.LiveReleasePage)."""
-    return {**release(ReleaseText.LIVE), "status_block": f"{DELIVERED}\n{EDIT}"}
+    """A live release page: its state is the status card's sentence and class, as the live page shows it; a
+    page without them states nothing (test_distrokid.LiveReleasePage)."""
+    return {**release(ReleaseText.LIVE), "status_block": f"{DELIVERED}\n{EDIT}", "status_class": LIVE_CLASS}
 
 
 def fresh() -> str:

@@ -18,12 +18,18 @@
 //                once "Show all releases" was pressed (lib/release_media/distrokid.py, WORDING)
 //   status_text  the text of the page's status elements (class or id naming a status), where a release
 //                page may show its state
-//   status_block on a release page, the text of the "Edit Release" control's own parent element. On the
-//                live page (the third dry-scan pass's snapshot) that parent holds the release's status
-//                sentence ("This single was successfully processed and delivered to stores.") and the
-//                control, and nothing else; the header around the release date also holds the track list
-//                and extras, so no ancestor of the date is used. "" when the page has no such control, has
-//                more than one, or the parent is over 300 characters: then the state is unknown
+//   status_block on a release page, the text of its status card: the `.message-section` closest around the
+//                one "Edit Release" control (`#js-review-album-button`). DistroKid's live release pages
+//                (all of the account's, read 2026-12-10) put the status sentence ("This single was
+//                successfully processed and delivered to stores.") and the control there, in
+//                `div.message-section.card`, about 80 characters. Without that class, the first ancestor of
+//                the control holding more text than it. "" when the control is missing or not unique, or
+//                the text is over 300 characters
+//   status_class the class of the card's status child (the child that is not `#editReleaseDiv`; live:
+//                "allGoodInStores"); "" without a card or with other than one such child. The parser reads
+//                `live` only when this class and the sentence agree, and no other state from either
+//   status_path  for up to five ancestors of the control, from its parent up: tag, id, class and text length,
+//                never text, so a capture shows the page's nesting when the card is not found
 () => {
   // The same album ids the parser reads (lib/release_media/distrokid.py, ALBUM).
   const album = /albumuuid=([A-Za-z0-9-]{8,64})/;
@@ -59,14 +65,33 @@
     .map((el) => (el.innerText || "").trim())
     .filter((t) => t && t.length < 200)
     .join("\n");
-  // The release's status: the parent of the one "Edit Release" control (its text may carry icon glyphs),
-  // bounded so that a parent which is the whole header, or more, gives none (DistroKid's status sentence
-  // and the control are about 80 characters together).
+  // The release's status card, by DistroKid's own structure; the text walk-up is only for a page without
+  // the card's class. A control that is not unique, or a text over the bound, gives nothing.
   const STATUS_MAX_CHARS = 300;
-  const edits = [...document.querySelectorAll("button, a")]
-    .filter((el) => /^[\s\uE000-\uF8FF]*edit release[\s\uE000-\uF8FF]*$/i.test(el.innerText || ""));
-  const holder = edits.length === 1 ? edits[0].parentElement : null;
-  const statusBlock = holder && (holder.innerText || "").length <= STATUS_MAX_CHARS ? (holder.innerText || "").trim() : "";
+  const classOf = (el) => (typeof el.className === "string" ? el.className : "").trim();
+  const controls = [...document.querySelectorAll("#js-review-album-button")];
+  const control = controls.length === 1 ? controls[0] : null;
+  let card = null;
+  let cardByClass = false;
+  for (let up = control && control.parentElement; up && up !== document.body; up = up.parentElement) {
+    if (classOf(up).split(/\s+/).includes("message-section")) { card = up; cardByClass = true; break; }
+  }
+  if (control && !card) {
+    const own = (control.innerText || "").trim();
+    for (let up = control.parentElement; up && up !== document.body; up = up.parentElement) {
+      if ((up.innerText || "").trim() !== own) { card = up; break; }
+    }
+  }
+  const cardText = card ? (card.innerText || "").trim() : "";
+  const statusBlock = card && cardText.length <= STATUS_MAX_CHARS ? cardText : "";
+  const statusKids = statusBlock && cardByClass ? [...card.children].filter((k) => k.id !== "editReleaseDiv") : [];
+  const statusClass = statusKids.length === 1 ? classOf(statusKids[0]) : "";
+  const statusPath = [];
+  for (let up = control && control.parentElement; up && up !== document.body && statusPath.length < 5;
+    up = up.parentElement) {
+    statusPath.push({ tag: (up.tagName || "").toLowerCase(), id: up.id || "", class: classOf(up),
+      text_length: (up.innerText || "").length });
+  }
   return {
     url: location.href,
     status: (nav && nav.responseStatus) || 0,
@@ -76,5 +101,7 @@
     toggle_text: toggle ? (toggle.innerText || "").trim() : "",
     status_text: statusText,
     status_block: statusBlock,
+    status_class: statusClass,
+    status_path: statusPath,
   };
 }
