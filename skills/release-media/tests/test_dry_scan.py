@@ -92,7 +92,8 @@ class DryScan(unittest.TestCase):
                  "a record with a date": ({"date": "2025-03-05", "title": "Night Bus"}, ["OLDVIDEO001"]),
                  "a record held, without a date": ({"held_at": "2025-03-01T00:00:00Z", "title": "Night Bus"},
                                                    ["OLDVIDEO001"])}
-        # The agent's date always points away from the expected centre, so following it would fail.
+        # Without a record the agent's date points away from the day of the read, so following it would
+        # fail; with a record the record's own date or hold decides whatever the agent filled.
         AGENT_DATES = {False: "2025-03-01T00:00:00+00:00", True: "2026-12-01T00:00:00+00:00"}
         for name, (release, want, *day) in cases.items():
             with self.subTest(name):

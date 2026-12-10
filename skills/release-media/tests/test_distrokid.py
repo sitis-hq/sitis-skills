@@ -521,12 +521,14 @@ class ReleasePage(unittest.TestCase):
                 page["status_text"] = status
                 self.assertEqual(distrokid.read_release(page, "TestArtist", TODAY)["state"], want)
 
-    def test_a_status_block_without_a_state_word_or_with_several_is_unknown(self):
-        # A block naming no state is not guessed from the date or the codes; one naming several (a store's
-        # "Rejected" beside the release's "Live") cannot say which is the release's.
-        for status in ("Status: see below", "Live\nSpotify: Rejected"):
-            got = self.state(f"Release date: February 27, 2026\n{self.FULL}", status)
-            self.assertEqual((got["verified"], got["state"]), (True, "unknown"), status)
+    def test_a_card_without_the_delivered_sentence_or_with_more_lines_is_unknown(self):
+        # The live class beside a card that names no state, or names several (a store's "Rejected" beside
+        # "Live"), is not the delivered sentence: no state is guessed from it.
+        for block in (f"Status: see below\n{EDIT}", f"Live\nSpotify: Rejected\n{EDIT}",
+                      f"{DELIVERED}\nSpotify: Rejected\n{EDIT}"):
+            with self.subTest(block=block):
+                got = distrokid.read_release(live_release(block=block), "TestArtist", TODAY)
+                self.assertEqual((got["verified"], got["state"]), (True, "unknown"))
 
     def test_without_a_status_the_page_shows_the_state_is_unknown_never_guessed(self):
         got = self.state(f"Release date: 2027-01-15\n{self.FULL}")

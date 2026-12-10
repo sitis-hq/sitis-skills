@@ -25,8 +25,8 @@ other state from the card, and nothing else: not from the page's status elements
 from words anywhere on the page (help text and banners say "rejected" too); a listing whose state is not
 shown is `unknown`, still listed and so still out.
 
-The words a state is read from are DistroKid's as far as they are known without its help pages (they
-refuse automated reading); the dry scan confirms them on the live pages before any write is enabled.
+The card's class and sentence are DistroKid's own, read on the live DOM of every release page of the
+account (2026-12-10); `STATE_WORDS` only screens a song's title, never reads a state.
 """
 
 from __future__ import annotations
@@ -37,7 +37,10 @@ from typing import Any
 
 STATES = ("live", "scheduled", "in_review", "processing", "needs_fix", "rejected", "taken_down", "unknown")
 # A state the distributor allows no pitch in: a live song is no longer eligible, the others are not
-# releasable until the owner acts on the distributor's site.
+# releasable until the owner acts on the distributor's site. `read_release` returns only `live` or
+# `unknown` today (no other state's card is known), so a rejected or taken-down release reads `unknown`
+# and its pitch is not switched off here: the accepted trade-off, since `unknown` still counts the
+# release as out and nothing is submitted twice. The others stay for the day their card is known.
 NO_PITCH = ("live", "needs_fix", "rejected", "taken_down")
 ALBUM = re.compile(r"albumuuid=([A-Za-z0-9-]{8,64})")
 SIGNED_OUT = re.compile(r"\b(?:sign in|log in|forgot (?:your )?password|create (?:an )?account)\b", re.I)
@@ -52,7 +55,8 @@ WORDING = {"confirmed": True, "control": "button#show-all-btn", "collapsed": "Sh
            "expanded": "Show fewer releases", "empty": None,
            "evidence": "dry scan of 2026-12-09 (both projects, one account): every release read after the button, "
                        "as many as the owner counted on My Music, which states no count"}
-# Order matters: a page that says it was taken down also shows its old release date.
+# Words that name a state: a song title holding one leaves the state unknown (the title is not read as
+# the release's state). No state is read from these words.
 STATE_WORDS = (
     ("taken_down", re.compile(r"\b(?:taken down|removed from (?:all )?stores|takedown complete)\b", re.I)),
     ("rejected", re.compile(r"\b(?:rejected|denied by|was not approved)\b", re.I)),
@@ -325,14 +329,8 @@ def read_release(page: dict[str, Any], artist: str, today: str) -> dict[str, Any
             named = ["live"]
         title = _page_title(text, artist)
         title_words = bool(title) and any(rx.search(title) for _, rx in STATE_WORDS)
-    if not named or title_words:
-        state = "unknown"  # no state shown, or none that is surely the release's: listed, so out
-    elif len(named) > 1:
-        # Several states named (a store's "Rejected" beside the release's "Live", a banner in the card):
-        # which is the release's is not known, so it is not guessed, wherever it was read. Still listed.
-        state = "unknown"
-    else:
-        state = named[0]
+    # No state shown, or none that is surely the release's: listed, so out.
+    state = "unknown" if not named or title_words else named[0]
     stores = re.search(r"\bdelivered to (\d+) (?:streaming platforms and )?stores\b", text, re.I) or \
         re.search(r"\b(\d+)\s+stores?\b", text, re.I)
     store_release = None
