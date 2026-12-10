@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_distrokid import A1, A2, A3, ARTIST, COLLAPSED, page, release, row  # noqa: E402
+from test_distrokid import A1, A2, A3, ARTIST, COLLAPSED, DELIVERED, EDIT, page, release, row  # noqa: E402
 from test_release_media import FIX, MIX, RUN_ID, SPEC, Run, RunCase  # noqa: E402
 
 PROFILE_TEMPLATE = "55555555-5555-4555-8555-555555555555"
@@ -895,7 +895,7 @@ class DistroKid(ScanCase):
     def test_a_released_song_records_its_facts_and_its_date_wins(self):
         r = self.begun()
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files(
-            [page([row(A1, "Night Bus"), row(A2, "Paper Moon")])], release(ReleaseText.LIVE)))
+            [page([row(A1, "Night Bus"), row(A2, "Paper Moon")])], live_page()))
         self.assertEqual(code, 0, out)
         part = r.records()[SCAN_KEY]["distrokid"]
         self.assertEqual({k: part[k] for k in ("state", "albumuuid", "release_date", "upc", "isrc", "stores")},
@@ -982,7 +982,7 @@ class DistroKid(ScanCase):
         lst = [page([row(A1, "Night Bus"), row(A2, "Paper Moon")])]
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files(lst))
         self.assertEqual((code, out.get("next")), (0, "release-page"), out)
-        code, out = r.cmr("scan", "distrokid", *r.distrokid_files(lst, release(ReleaseText.LIVE)))
+        code, out = r.cmr("scan", "distrokid", *r.distrokid_files(lst, live_page()))
         self.assertEqual(code, 0, out)
         part = r.records()[SCAN_KEY]["distrokid"]
         self.assertEqual((part["state"], part["list_whole"]), ("live", False))
@@ -993,7 +993,7 @@ class DistroKid(ScanCase):
         r = self.begun()
         r.save("wording-unconfirmed.json", True)
         lst = [page([row(A1, "Night Bus"), row(A2, "Paper Moon")])]
-        code, out = r.cmr("scan", "distrokid", *r.distrokid_files(lst, release(ReleaseText.LIVE)))
+        code, out = r.cmr("scan", "distrokid", *r.distrokid_files(lst, live_page()))
         self.assertEqual(code, 0, out)
         self.assertIsNone(out.get("release_write"), out)
         self.assertEqual(out["action"], "keep")
@@ -1233,6 +1233,12 @@ class Title(ScanCase):
 class ReleaseText:
     FULL = "UPC: 123456789012\nISRC: QZABC2600001\nUploaded: February 15, 2026"
     LIVE = f"Release date: February 27, 2026\n{FULL}\nLive in 26 stores"
+
+
+def live_page() -> dict:
+    """A live release page: its state is the status sentence beside "Edit Release", as the live page shows
+    it; a page without that block states nothing (test_distrokid.LiveReleasePage)."""
+    return {**release(ReleaseText.LIVE), "status_block": f"{DELIVERED}\n{EDIT}"}
 
 
 def fresh() -> str:
