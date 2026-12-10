@@ -22,7 +22,8 @@
 //                "Release date" line that also holds the "Edit Release" control. The live page shows the
 //                release's state there as a sentence ("successfully processed and delivered to stores")
 //                some lines below the date; the parser reads a state from the status elements, else from
-//                this card, never from the page at large, whose banners name other states
+//                this card, never from the page at large, whose banners name other states. A card over
+//                1,500 characters or holding the site's navigation is returned as "" (no card)
 () => {
   // The same album ids the parser reads (lib/release_media/distrokid.py, ALBUM).
   const album = /albumuuid=([A-Za-z0-9-]{8,64})/;
@@ -58,9 +59,14 @@
     .map((el) => (el.innerText || "").trim())
     .filter((t) => t && t.length < 200)
     .join("\n");
-  // The release page's header card, found by the page's structure rather than by a count of lines.
+  // The release page's header card, found by the page's structure rather than by a count of lines: the
+  // smallest element around a shown "Release date" element that holds "Edit Release". A card that is too
+  // large, or holds the site's navigation, is the page at large with its banners, so it is no card and the
+  // state stays unknown (review 6, R6-2).
+  const CARD_MAX_CHARS = 1500;
   const all = [...document.querySelectorAll("*")];
-  const dateEl = all.find((el) => /^\s*release date\b/i.test(el.innerText || "")
+  const shown = (el) => el.offsetParent !== null || el.getClientRects === undefined;
+  const dateEl = all.find((el) => /^\s*release date\b/i.test(el.innerText || "") && shown(el)
     && ![...el.querySelectorAll("*")].some((k) => /^\s*release date\b/i.test(k.innerText || "")));
   let card = null;
   for (let up = dateEl; up && up !== document.body; up = up.parentElement) {
@@ -68,6 +74,10 @@
       card = up;
       break;
     }
+  }
+  if (card && ((card.innerText || "").length > CARD_MAX_CHARS
+      || [...card.querySelectorAll("a[href]")].some((a) => /\/mymusic\b/i.test(a.href)))) {
+    card = null;
   }
   return {
     url: location.href,

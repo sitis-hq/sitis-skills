@@ -122,7 +122,8 @@ def parse_date(text: str) -> str | None:
 
 
 def _labelled(text: str, label: str) -> str | None:
-    m = re.search(rf"(?im)^\s*{label}\s*:?\s*(.+)$", text)
+    # A whole word: "Upcoming" on a title line is not the "UPC" label (review 6, R6-5).
+    m = re.search(rf"(?im)^\s*{label}\b\s*:?\s*(.+)$", text)
     return m.group(1).strip() if m else None
 
 
@@ -299,18 +300,26 @@ def read_release(page: dict[str, Any], artist: str, today: str) -> dict[str, Any
     # else, for a capture without the card, the short lines next to the date. Never the page at large,
     # whose banners and help text name other states.
     block = page.get("release_block")
+    title_words = False
     if isinstance(status_text, str) and status_text.strip():
         scope = str(status_text)
     elif isinstance(block, str) and block.strip():
-        scope = block
+        # The card begins with the song's title and its artist, above the first labelled line; they are
+        # names, not a status, so they are left out, and a title that itself reads as a state ("Rejected",
+        # "Upcoming") leaves the state unknown rather than trusting the rest of the card (review 6, R6-2).
+        lines = [x.strip() for x in block.splitlines() if x.strip()]
+        first_label = next((i for i, x in enumerate(lines) if ":" in x), len(lines))
+        names = lines[:first_label]
+        title_words = any(rx.search(names[0]) for _, rx in STATE_WORDS) if names else False
+        scope = "\n".join(lines[first_label:])
     else:
         scope = _near_date(text)
     named = [name for name, rx in STATE_WORDS if rx.search(scope)]
-    if not named:
-        state = "unknown"  # no state shown: listed, so out, and nothing guessed from the date or the codes
-    elif len(named) > 1 and isinstance(status_text, str) and status_text.strip():
-        # The status elements name several states (a store's "Rejected" beside the release's "Live"):
-        # which is the release's is not known, so it is not guessed. Still listed, so out.
+    if not named or title_words:
+        state = "unknown"  # no state shown, or none that is surely the release's: listed, so out
+    elif len(named) > 1:
+        # Several states named (a store's "Rejected" beside the release's "Live", a banner in the card):
+        # which is the release's is not known, so it is not guessed, wherever it was read. Still listed.
         state = "unknown"
     else:
         state = named[0]
