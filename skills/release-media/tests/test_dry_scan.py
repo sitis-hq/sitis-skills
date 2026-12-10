@@ -74,6 +74,31 @@ class DryScan(unittest.TestCase):
     def by_spec(self, report: dict) -> dict:
         return {r["spec"]: r for r in report["releases"]}
 
+    # The fourth pass: the agent filled an `audio_approved_at` for some releases and not others between runs,
+    # so the unmatched uploads "nearby" a release drifted. The dry scan centres them as the real scan does:
+    # on the release record's date, else its `held_at`, else the day the pages were read (`--today`);
+    # no field the agent fills moves it (the song's asset records, the real scan's third source, are not
+    # read by the dry scan).
+    def test_nearby_uploads_centre_on_the_records_date_else_the_day_of_the_read(self):
+        def video(vid: str, at: str) -> dict:
+            return {"video_id": vid, "title": f"Other song {vid}", "published_at": at, "privacy": "public",
+                    "duration_s": 180}
+        videos = [video("OLDVIDEO001", "2025-03-02T10:00:00Z"), video("NEWVIDEO001", "2026-12-01T10:00:00Z")]
+        (self.dir / "channels.json").write_text(json.dumps({"channels": [{"channel_id": CHANNEL, "videos": 2}]}))
+        (self.dir / "uploads.json").write_text(json.dumps({"channel_id": CHANNEL, "items": videos, "videos": videos,
+                                                           "truncated": False}))
+        cases = {"no record, an agent's approval date": (None, ["NEWVIDEO001"]),
+                 "a record with a date": ({"date": "2025-03-05", "title": "Night Bus"}, ["OLDVIDEO001"]),
+                 "a record held, without a date": ({"held_at": "2025-03-01T00:00:00Z", "title": "Night Bus"},
+                                                   ["OLDVIDEO001"])}
+        for name, (release, want) in cases.items():
+            with self.subTest(name):
+                self.releases([{"spec": S1, "instance_name": "Night Bus", "task_one_title": "Night Bus",
+                                "audio_seconds": 200, "release": release,
+                                "audio_approved_at": "2025-03-01T00:00:00+00:00"}])
+                got = self.by_spec(self.scan(self.page("Show fewer releases"), "--today", "2026-12-10"))[S1]
+                self.assertEqual(got["youtube"]["nearby_unmatched"], want)
+
     def test_it_ships_with_the_skill(self):
         self.assertTrue((SKILL / "scripts" / "dry_scan.py").is_file())
 

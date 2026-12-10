@@ -40,7 +40,8 @@ records/:      publish.json release.json mix.json claim-upload.json youtube.json
                whole memory, `--limit 500` without a prefix); --mix-stated is the count the briefing's
                "Reads from other processes" line gives for it
 releases.json: [{"spec", "instance_name", "task_one_title" (Task 1's Title row, or null), "audio_seconds",
-                 "release": <release record or null>}]
+                 "release": <release record or null>}]; the uploads "nearby" a release centre on its
+                 record's date, else its `held_at`, else --today (no field the agent fills)
 oracle.json:   {"<Spec id>": {"full_video": <id>, "distrokid_date": "YYYY-MM-DD", "albumuuid": <id>}}  (optional)
 """
 import argparse
@@ -229,9 +230,12 @@ def main() -> int:
                 row["youtube"] = {"error": match.get("code"), "detail": match.get("error")}
             else:
                 match = cmr.ask_same_title(match, cmr.same_title_releases(release_records, spec, title))
-                anchor_s = (release or {}).get("date") or (release or {}).get("held_at") or r.get("audio_approved_at")
-                anchor = (datetime.fromisoformat(anchor_s[:10]).replace(tzinfo=timezone.utc) if anchor_s
-                          else datetime.now(timezone.utc))
+                # Nearby uploads centre as the real scan's do (cmr.nearby_anchor): the release record's date,
+                # else its `held_at`, else the day of the read. The real scan's third source, the song's asset
+                # record, is not read here, and no field the agent fills moves the centre, so two runs over
+                # the same records agree (the fourth pass drifted on an agent-filled approval date).
+                anchor_s = (release or {}).get("date") or (release or {}).get("held_at") or today
+                anchor = datetime.fromisoformat(anchor_s[:10]).replace(tzinfo=timezone.utc)
                 got = cmr.classify_youtube(match, uploads.get("videos") or [], {}, anchor, spec)
                 # As the real scan: a video this release's records name that YouTube no longer has on the
                 # channel is the owner's question about this release, which stays not verified.
