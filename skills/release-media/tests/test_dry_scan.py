@@ -88,15 +88,19 @@ class DryScan(unittest.TestCase):
         (self.dir / "uploads.json").write_text(json.dumps({"channel_id": CHANNEL, "items": videos, "videos": videos,
                                                            "truncated": False}))
         cases = {"no record, an agent's approval date": (None, ["NEWVIDEO001"]),
+                 "no record, a day of the read long past": (None, ["OLDVIDEO001"], "2025-03-04"),
                  "a record with a date": ({"date": "2025-03-05", "title": "Night Bus"}, ["OLDVIDEO001"]),
                  "a record held, without a date": ({"held_at": "2025-03-01T00:00:00Z", "title": "Night Bus"},
                                                    ["OLDVIDEO001"])}
-        for name, (release, want) in cases.items():
+        # The agent's date always points away from the expected centre, so following it would fail.
+        AGENT_DATES = {False: "2025-03-01T00:00:00+00:00", True: "2026-12-01T00:00:00+00:00"}
+        for name, (release, want, *day) in cases.items():
             with self.subTest(name):
                 self.releases([{"spec": S1, "instance_name": "Night Bus", "task_one_title": "Night Bus",
                                 "audio_seconds": 200, "release": release,
-                                "audio_approved_at": "2025-03-01T00:00:00+00:00"}])
-                got = self.by_spec(self.scan(self.page("Show fewer releases"), "--today", "2026-12-10"))[S1]
+                                "audio_approved_at": AGENT_DATES[bool(day)]}])
+                read_on = day[0] if day else "2026-12-10"
+                got = self.by_spec(self.scan(self.page("Show fewer releases"), "--today", read_on))[S1]
                 self.assertEqual(got["youtube"]["nearby_unmatched"], want)
 
     def test_it_ships_with_the_skill(self):

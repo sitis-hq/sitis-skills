@@ -452,7 +452,8 @@ class LiveReleasePage(unittest.TestCase):
     def capture_read(self, **kw) -> tuple[dict, dict]:
         got = ListPage.capture(self, live_dom(**kw))
         page = live_release(title=kw.get("title", "Night Bus")) | {
-            "status_block": got["status_block"], "status_class": got["status_class"]}
+            "status_block": got["status_block"], "status_class": got["status_class"],
+            "status_text": got["status_text"]}
         return got, distrokid.read_release(page, "TestArtist", TODAY)
 
     def test_the_capture_takes_the_status_card_and_its_class(self):
@@ -465,7 +466,9 @@ class LiveReleasePage(unittest.TestCase):
         self.assertEqual((got["status_class"], read["state"]), ("newStatusWeDoNotKnow", "unknown"))
 
     def test_a_card_that_also_holds_the_title_gives_no_state(self):
-        self.assertEqual(self.capture_read(title="Rejected", card_holds="title")[1]["state"], "unknown")
+        # The title is one more child of the card beside the status, so no status child is singled out.
+        got, read = self.capture_read(title="Rejected", card_holds="title")
+        self.assertEqual((got["status_class"], read["state"]), ("", "unknown"))
 
     def test_a_card_over_300_characters_gives_no_block(self):
         got, read = self.capture_read(card_holds="tracks")
@@ -501,29 +504,22 @@ class ReleasePage(unittest.TestCase):
     def state(self, text: str, status_text: str | None = None) -> dict:
         return distrokid.read_release(release(text, status_text=status_text), ARTIST, TODAY)
 
-    # Each state as the page's status elements name it; a capture without them or the status block
-    # gives none (verification 2, V2-2).
-    def test_each_state_is_read_from_the_pages_own_words(self):
-        cases = {
-            "live": (f"Release date: February 27, 2026\n{self.FULL}", "Live in 26 stores"),
-            "scheduled": (f"Release date: 2027-01-15\n{self.FULL}", "Upcoming"),
-            "in_review": (f"Release date: 2027-01-15\n{self.FULL}", "In review"),
-            "processing": ("Release date: 2027-01-15\nUPC: pending\nISRC: pending", "Processing"),
-            "needs_fix": (f"Release date: 2027-01-15\n{self.FULL}", "Action required: change the cover"),
-            "rejected": (f"Release date: 2027-01-15\n{self.FULL}", "Rejected by stores"),
-            "taken_down": (f"Release date: February 27, 2026\n{self.FULL}", "Taken down"),
-        }
-        for want, (text, status) in cases.items():
-            got = self.state(text, status)
-            self.assertEqual((got["verified"], got["state"]), (True, want), text)
+    # The page's status elements (`status_text`) name no state: no real release page has shown one (every
+    # page of the fourth pass had none), so a word there is never taken as the release's state, `live`
+    # least of all; `live` comes only from the status card's class and sentence together.
+    def test_status_elements_alone_never_give_a_state(self):
+        for status in ("Live in 26 stores", "Live", "Delivered", "Upcoming", "In review", "Processing",
+                       "Action required: change the cover", "Rejected by stores", "Taken down"):
+            with self.subTest(status=status):
+                got = self.state(f"Release date: February 27, 2026\n{self.FULL}", status)
+                self.assertEqual((got["verified"], got["state"]), (True, "unknown"))
 
-    def test_help_text_elsewhere_on_the_page_does_not_set_the_state(self):
-        help_text = ("\n\n\n\n\nHelp\nIf a store has rejected your release, contact us and we will look into it."
-                     "\nAction required? Read our guide on what needs your attention before release day.")
-        live = self.state(f"Release date: February 27, 2026\n{self.FULL}{help_text}", "Live in 26 stores")
-        self.assertEqual(live["state"], "live")
-        boxed = self.state(f"Release date: February 27, 2026\n{self.FULL}{help_text}", "Live")
-        self.assertEqual(boxed["state"], "live")
+    def test_status_elements_beside_the_card_change_nothing(self):
+        for status, want in (("Delivered", "live"), ("Rejected", "live"), ("Live", "unknown")):
+            with self.subTest(status=status):
+                page = live_release(status_class=LIVE_CLASS if want == "live" else "needsAttention")
+                page["status_text"] = status
+                self.assertEqual(distrokid.read_release(page, "TestArtist", TODAY)["state"], want)
 
     def test_a_status_block_without_a_state_word_or_with_several_is_unknown(self):
         # A block naming no state is not guessed from the date or the codes; one naming several (a store's
@@ -542,9 +538,9 @@ class ReleasePage(unittest.TestCase):
                          {"release_date": "2026-02-27", "upload_date": "2026-02-15", "upc": "123456789012",
                           "isrc": "QZABC2600001", "stores": 26, "albumuuid": A1})
 
-    def test_processing_without_upc_or_isrc_records_neither(self):
-        got = self.state("Release date: 2027-01-15", "Processing")
-        self.assertEqual((got["state"], got.get("upc"), got.get("isrc")), ("processing", None, None))
+    def test_pending_upc_or_isrc_records_neither(self):
+        got = self.state("Release date: 2027-01-15\nUPC: pending\nISRC: pending", "Processing")
+        self.assertEqual((got["state"], got.get("upc"), got.get("isrc")), ("unknown", None, None))
 
     def test_a_release_page_without_a_date_or_signed_out_is_not_verified(self):
         self.assertEqual(self.state(self.FULL)["verified"], False)

@@ -18,12 +18,12 @@ list, an infinite scroll and a list still rendering look like a last page), and 
 proven while the page's words for it are unknown. Anything else is "not verified" with its reason,
 which is never read as "not listed".
 
-A state is read only from the page's status (the capture's `status_text`), else from the "Edit Release"
-control's status card (`status_block`, with its class `status_class`), which on the live page holds one
-sentence, "This single was successfully processed and delivered to stores.", in `div.allGoodInStores`:
-`live` only when that class and that sentence agree, no other state from the card, and nothing
-else: never from words anywhere on the page (help text and banners say "rejected" too); a
-listing whose state is not shown is `unknown`, still listed and so still out.
+A state is read only from the "Edit Release" control's status card (`status_block`, with its class
+`status_class`), which on the live page holds one sentence, "This single was successfully processed and
+delivered to stores.", in `div.allGoodInStores`: `live` only when that class and that sentence agree, no
+other state from the card, and nothing else: not from the page's status elements (`status_text`), never
+from words anywhere on the page (help text and banners say "rejected" too); a listing whose state is not
+shown is `unknown`, still listed and so still out.
 
 The words a state is read from are DistroKid's as far as they are known without its help pages (they
 refuse automated reading); the dry scan confirms them on the live pages before any write is enabled.
@@ -306,34 +306,25 @@ def read_release(page: dict[str, Any], artist: str, today: str) -> dict[str, Any
     isrc = _labelled(text, "ISRC")
     upc = upc if upc and re.fullmatch(r"\d{12,14}", upc) else None
     isrc = isrc.upper() if isrc and re.fullmatch(r"[A-Za-z]{2}[A-Za-z0-9]{3}\d{7}", isrc) else None
-    status_text = page.get("status_text")
-    # Where the state is read: the page's status elements; else the "Edit Release" control's status card,
-    # which on the live page holds the status sentence and the control only (the live DOM of every
-    # release page, 2026-12-10); never the page at large, and nothing for a capture without that field (verification 2,
-    # V2-2: the lines next to the date hold the record label, whose name may read as a state). The parent
-    # must hold exactly one line besides the control, and that line must read as the release's status
-    # sentence ("This single …"): a parent holding the title, a banner or anything more gives no state, and
-    # nor does a song title that itself reads as a state (review 6, R6-2). `live` comes only from the
-    # delivered sentence itself, and a sentence that negates or defers gives none (V2-1).
+    # The state is read only from the "Edit Release" control's status card, which on the live page holds
+    # the status sentence and the control (the live DOM of every release page, 2026-12-10): `live` when
+    # the card's status class is the live one and its one line is the delivered sentence, nothing else.
+    # The page's status elements (`status_text`) give no state: no real page has shown one there, and a
+    # class merely containing "status" is not the release's state. A card holding the title, a banner or
+    # anything more, a sentence that negates or defers, or a song title that reads as a state gives none;
+    # so does a capture without the card. Never the page at large: its banners and help text name states.
     block = page.get("status_block")
     title_words = False
-    if isinstance(status_text, str) and status_text.strip():
-        named = [name for name, rx in STATE_WORDS if rx.search(status_text)]
-    elif isinstance(block, str):
+    named: list[str] = []
+    if isinstance(block, str):
         lines = [x.strip(PADDING) for x in block.splitlines()]
         lines = [x for x in lines if x and x.lower() != "edit release"]
         line = lines[0] if len(lines) == 1 and STATUS_SENTENCE.match(lines[0]) else ""
-        # The card's status class and its sentence must name the same state; only `live`'s class is known
-        # (every release page of the account, 2026-12-10), so no other state is read from the card.
         known = CARD_CLASSES.get(str(page.get("status_class") or "").strip())
         if known == "live" and line and not NOT_YET.search(line) and DELIVERED_SENTENCE.fullmatch(line):
             named = ["live"]
-        else:
-            named = []
         title = _page_title(text, artist)
         title_words = bool(title) and any(rx.search(title) for _, rx in STATE_WORDS)
-    else:
-        named = []
     if not named or title_words:
         state = "unknown"  # no state shown, or none that is surely the release's: listed, so out
     elif len(named) > 1:

@@ -16,8 +16,8 @@
 //                "Show all releases" / "Show fewer releases"). My Music states no count of releases;
 //                the parser takes the list as whole only when this reads "Show fewer releases", that is
 //                once "Show all releases" was pressed (lib/release_media/distrokid.py, WORDING)
-//   status_text  the text of the page's status elements (class or id naming a status), where a release
-//                page may show its state
+//   status_text  the text of the page's status elements (class or id naming a status), for the record:
+//                no real release page has shown its state there, so the parser reads no state from it
 //   status_block on a release page, the text of its status card: the `.message-section` closest around the
 //                one "Edit Release" control (`#js-review-album-button`). DistroKid's live release pages
 //                (all of the account's, read 2026-12-10) put the status sentence ("This single was
