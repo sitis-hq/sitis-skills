@@ -361,6 +361,19 @@ class YouTube(ScanCase):
             self.assertEqual((code, out["code"], out["scan"]), (2, "UPLOADS_TRUNCATED", "failed"), out)
         self.assertNotIn("youtube", r.records()[SCAN_KEY])
 
+    def test_every_truncated_refusal_says_to_list_the_owners_uploads_with_mine(self):
+        # Only `uploads --mine` runs the owner's search, the second source a short playlist needs: advice
+        # without it would loop on the same refusal (review 6, R6-4).
+        r = self.begun()
+        for files in (r.youtube_files([], truncated=True), r.youtube_files([cand("aaaaaaaaaa1")], repeat=1),
+                      r.youtube_files([cand("aaaaaaaaaa1")], uploads=3, stated=5)):
+            r.cmr("scan", "begin")
+            code, out = r.cmr("scan", "youtube", *files)
+            self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
+            self.assertIn("uploads --mine --max 5000 --with-stats", out["error"])
+        skill = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text()
+        self.assertNotIn("`uploads --max 5000", skill)
+
     def test_a_list_that_repeats_a_video_is_refused_though_it_says_it_is_whole(self):
         # YouTube's uploads playlist can reorder between two page requests: a list holding a video twice
         # skipped another, whatever its truncated says, and a set comparison cannot see it.

@@ -1950,6 +1950,11 @@ def video_releases(recs: list[dict[str, Any]]) -> dict[str, set[str]]:
     return out
 
 
+# How the channel's uploads are listed: `--mine`, because only the owner's own search can complete a list
+# the playlist leaves short (youtube-data's two sources); never `--channel-id` or `--since`.
+LIST_UPLOADS = "`data_api.py uploads --mine --max 5000 --with-stats` (no --since)"
+
+
 def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel: str,
                   recorded: list[str]) -> list[str]:
     """The channel's list is the profile's channel and whole, or nothing is read from it (pure: the dry scan too).
@@ -1968,20 +1973,21 @@ def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel:
     # or one that does not say, cannot prove that nothing else is on the channel.
     if uploads.get("truncated") is not False:
         raise Refusal("UPLOADS_TRUNCATED", f"the uploads list ({len(items)} items) does not say it is the whole "
-                      "channel (truncated: " + json.dumps(uploads.get("truncated")) + "): list it again with "
-                      "`data_api.py uploads --max 5000 --with-stats` and no --since")
+                      "channel (truncated: " + json.dumps(uploads.get("truncated")) + ")"
+                      + (f", {uploads['truncated_reason']}" if uploads.get("truncated_reason") else "")
+                      + f": list it again with {LIST_UPLOADS}")
     if {v.get("video_id") for v in videos} != {i.get("video_id") for i in items}:
         raise Refusal("UPLOADS_TRUNCATED", f"the uploads list has {len(items)} items and {len(videos)} rows with "
                       "their status: every upload needs its row (`--with-stats`)")
     # Neither check above sees a list that holds one video twice and lacks another: its set of ids still
     # matches its rows, and its truncated may say false. YouTube's uploads playlist can reorder between
     # two page requests, and the dry scan of 2026-12-09 read such a list on both channels; data_api
-    # re-reads a pass that repeats, so a repeat that reaches here is one the re-reads could not shake.
+    # lists each id once, so a repeat that reaches here comes from a list made some other way.
     ids = [i.get("video_id") for i in items]
     repeated = sorted({v for v in ids if ids.count(v) > 1})
     if repeated:
         raise Refusal("UPLOADS_TRUNCATED", f"the uploads list holds {', '.join(repeated)} more than once, so it "
-                      "skipped as many uploads: list it again later")
+                      f"skipped as many uploads: list it again with {LIST_UPLOADS}")
     # The channel's videoCount counts its public videos only ("Private and unlisted videos aren't included,
     # even when requested by the channel owner"), so the list's public rows are compared with it: a whole
     # list never has fewer. Its other rows are no proof, since a list could miss as many public ones.
@@ -1996,7 +2002,8 @@ def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel:
     public = len({v.get("video_id") for v in videos if v.get("privacy") == "public"})
     if public < stated:
         raise Refusal("UPLOADS_TRUNCATED", f"the uploads list has {public} public videos and the channel states "
-                      f"{stated}: some were skipped, so list it again later")
+                      f"{stated}: some were skipped, so list it again with {LIST_UPLOADS}, later if "
+                      "it is still short")
     # The count cannot see scheduled, private or unlisted uploads; the records name the recipe's own, the
     # videos a skip would most harm (a release's own full video read as not on the channel is uploaded
     # again). Each must be in the list: one no read listed is asked by id, and one YouTube then does not
