@@ -227,10 +227,11 @@ is `not verified`, or a question to the owner.
   of releases; it shows five and a "Show all releases" button (`button#show-all-btn`) that reads "Show
   fewer releases" once every release is shown. A list is whole only when, on its last page, that button
   reads "Show fewer releases" (the capture's `toggle_text`) and no control loads more: the owner's rule,
-  read on the live page by the dry scan of 2026-12-09 (`distrokid.WORDING`). Every release the recipe's
-  records place on DistroKid (the album id of a `release:` or an older `publish:distrokid:` record) must
-  be among the rows too: an expanded list may still lack rows that load by scrolling or arrive late.
-  Nothing is pressed but "Show all releases", once, and paging. A list of no rows is not
+  read on the live page by the dry scan of 2026-12-09 (`distrokid.WORDING`). A release whose own
+  album (its `release:` record's, or an older `publish:distrokid:<song>` record's) is not among the rows
+  of a whole list (taken down, or a wrong record) is asked about, that release only (`album-gone`: read
+  it from the list as it is now); until the owner answers it is not verified, and every other release is
+  read as usual. Nothing is pressed but "Show all releases", once, and paging. A list of no rows is not
   proven whole while the page's words for an empty list are unknown. A row's title is the first line of
   its link's text (title, format and artist on lines of their own); the artist is read from that last
   line alone, never from words elsewhere in the row (a title, or a longer name such as "DJ Neon Hearts",

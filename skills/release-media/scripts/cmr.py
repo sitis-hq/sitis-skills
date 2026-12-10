@@ -2098,12 +2098,24 @@ def held_note(r: dict[str, Any]) -> str:
     return f", recorded for the release of {h.get('date')}" if h else ""
 
 
-def known_albums(recs: list[dict[str, Any]]) -> list[str]:
-    """The DistroKid album ids the recipe's records hold: a release's, and an older
-    `publish:distrokid:<song>` record's (pure: the dry scan too)."""
-    return [str(e["data"]["albumuuid"]) for e in recs
-            if str(e.get("key") or "").startswith(("release:", "publish:distrokid:"))
-            and isinstance(e.get("data"), dict) and e["data"].get("albumuuid")]
+def song_key_words(title: str) -> list[str]:
+    """A title's words as the older `publish:distrokid:<song>` keys spell them: apostrophes dropped, so
+    "Don't Stop" is `dont-stop`, not "don t stop"."""
+    return distrokid.tokens(re.sub(r"['\u2019]", "", title or ""))
+
+
+def recorded_albums(recs: list[dict[str, Any]], spec: str, title: str) -> list[str]:
+    """The DistroKid album ids the records give this release: its `release:` record's, and an older
+    `publish:distrokid:<song>` record's whose song is this title (pure: the dry scan too)."""
+    found = []
+    for e in recs:
+        key, data = str(e.get("key") or ""), e.get("data") if isinstance(e.get("data"), dict) else {}
+        if not data.get("albumuuid"):
+            continue
+        if key == f"release:{spec}" or (key.startswith("publish:distrokid:") and distrokid.tokens(
+                key.split(":", 2)[2].replace("-", " ")) == song_key_words(title)):
+            found.append(str(data["albumuuid"]))
+    return list(dict.fromkeys(found))
 
 
 def scan_distrokid(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
@@ -2119,8 +2131,7 @@ def scan_distrokid(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     title_tokens = distrokid.tokens(title)
     pages = [read_json_file(f, "--list-file") for f in a.list_file]
     release_recs = memory.query_all(ctx, "release:")
-    known = known_albums(release_recs + memory.query_all(ctx, "publish:distrokid:"))
-    listing = distrokid.read_list(pages, artist, known=known)
+    listing = distrokid.read_list(pages, artist)
     signed_out = any(distrokid.signed_out(p) for p in pages)
     if not listing["readable"]:
         raise not_verified(ctx, a, listing["reason"], title_tokens, session=signed_out)
@@ -2146,6 +2157,35 @@ def scan_distrokid(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     base = {"as_of": records.now_iso(), "read_in": made_in(ctx), "rows_read": len(listing["rows"]),
             "title_tokens": title_tokens, "list_whole": listing["verified"],
             **({"stated": listing["stated"]} if listing["stated"] is not None else {})}
+    # The records give this release an album My Music no longer lists (taken down, or a wrong record): its
+    # state is the owner's to say, for this release only. The list stays whole by its button, every other
+    # release is read as usual, and this one is not verified until he answers.
+    have = {r["albumuuid"].lower() for r in listing["rows"]}
+    gone = [x for x in recorded_albums(release_recs + memory.query_all(ctx, "publish:distrokid:"), ctx.spec_id, title)
+            if x.lower() not in have and answers.get(x, {}).get("action") != "album-gone"] \
+        if listing["verified"] else []
+    if gone:
+        pending = pending_items(ctx, "scan:distrokid")
+        listed = listed_items(ctx, "scan:distrokid") if a.answers else set(pending)
+        to_ask = gone if any(x not in listed for x in gone) else []
+        waiting_on = next((pending[x] for x in gone if x in pending), None)
+        asked = None
+        if to_ask and not a.dry_run and ctx.started_by == "person":
+            scan_claim_holds(ctx, scan_record(ctx)[0])
+            choices = [{"label": f"Album {x[:8]} is no longer {title}'s: read {title} from My Music as it is now",
+                        "action": "album-gone", "subject": x} for x in to_ask]
+            text = (f"{title}: the records place it on the distributor as album {', '.join(x[:8] for x in to_ask)}, "
+                    "which My Music no longer lists (taken down, or a wrong record). Until you answer, this release "
+                    "stays not verified; the others are read as usual.")
+            asked = offer_questions(ctx, "scan:distrokid", text, choices)
+        part = {"state": "not verified", "reason": f"the records give {title} album {', '.join(gone)}, which My "
+                "Music does not list: the owner is asked about this release", **base,
+                "question": {k: v for k, v in {"offer": (asked or {}).get("offer") or a.answers or waiting_on,
+                                               "open": gone}.items() if v}}
+        if a.dry_run:
+            return {"dry_run": True, "distrokid": part}
+        write_part(ctx, "distrokid", part)
+        return {"distrokid": part, **(asked or {})}
     if found["result"] == "absent":
         part = {"state": "absent", **base}
     elif found["result"] == "ask":
@@ -2311,13 +2351,12 @@ def cmd_ensure_release(a: argparse.Namespace) -> dict[str, Any]:
 def cmd_distrokid_page(a: argparse.Namespace) -> dict[str, Any]:
     pages = [read_json_file(f, "--file") for f in a.file]
     if a.kind == "list":
-        return distrokid.read_list(pages, a.artist, known=a.known_album or [])
+        return distrokid.read_list(pages, a.artist)
     return distrokid.read_release(pages[0], a.artist, a.today or datetime.now(timezone.utc).date().isoformat())
 
 
 def cmd_match_distrokid(a: argparse.Namespace) -> dict[str, Any]:
-    listing = distrokid.read_list([read_json_file(f, "--list-file") for f in a.list_file], a.artist,
-                                  known=a.known_album or [])
+    listing = distrokid.read_list([read_json_file(f, "--list-file") for f in a.list_file], a.artist)
     if not listing["verified"]:
         return {"result": "not verified", "reason": listing["reason"]}
     return distrokid.match(a.title, a.artist, listing["rows"])
@@ -3366,12 +3405,9 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("ensure-release"); s.set_defaults(fn=cmd_ensure_release)
     s = sub.add_parser("distrokid-page"); s.add_argument("--kind", choices=["list", "release"], required=True)
     s.add_argument("--file", action="append", required=True); s.add_argument("--artist", required=True)
-    s.add_argument("--today"); s.add_argument("--known-album", action="append",
-                                              help="an album id the records place on DistroKid (repeat)")
-    s.set_defaults(fn=cmd_distrokid_page)
+    s.add_argument("--today"); s.set_defaults(fn=cmd_distrokid_page)
     s = sub.add_parser("match-distrokid"); s.add_argument("--list-file", action="append", required=True)
     s.add_argument("--title", required=True); s.add_argument("--artist", required=True)
-    s.add_argument("--known-album", action="append", help="an album id the records place on DistroKid (repeat)")
     s.set_defaults(fn=cmd_match_distrokid)
     s = sub.add_parser("story-plan"); s.add_argument("--profile-template-id", required=True)
     s.add_argument("--now"); s.add_argument("--answers"); s.add_argument("--slots")

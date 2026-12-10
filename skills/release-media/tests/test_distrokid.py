@@ -41,9 +41,8 @@ def live_row(uuid: str, title: str, artist: str = ARTIST) -> dict:
 
 
 
-def read_list(pages: list[dict], artist: str, known: list[str] = ()) -> dict:
-    """The reader with no release the records place on DistroKid, unless a test gives some."""
-    return distrokid.read_list(pages, artist, known=list(known))
+def read_list(pages: list[dict], artist: str) -> dict:
+    return distrokid.read_list(pages, artist)
 
 EXPANDED = "Show fewer releases"
 COLLAPSED = "Show all releases"
@@ -83,13 +82,6 @@ class ListPage(unittest.TestCase):
                                         "My Music\nYou have 1 releases\nSign out")], ARTIST)
         self.assertEqual(got["verified"], False)
         self.assertIn("artist", got["reason"])
-
-    def test_a_list_without_a_release_the_records_know_is_not_whole(self):
-        got = read_list([page([row(A1, "Night Bus")])], ARTIST, known=[A2])
-        self.assertEqual(got["verified"], False)
-        self.assertIn(A2, got["reason"])
-        got = read_list([page([row(A1, "Night Bus")])], ARTIST, known=[A1.lower()])
-        self.assertEqual(got["verified"], True, got["reason"])
 
     def test_the_artists_words_elsewhere_on_the_page_are_no_proof_of_the_account(self):
         # As for a row (review 5, R5D-3): the account's artist is a line of its own, never words of a title or

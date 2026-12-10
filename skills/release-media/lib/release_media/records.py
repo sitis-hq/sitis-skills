@@ -25,7 +25,9 @@ ACTIONS = ("upscale", "regenerate", "approve", "keep", "stop", "resample", "use-
            "is-song", "not-song", "none-of-these", "is-story", "not-story", "is-entry", "confirm-slots",
            "other-dates",
            # Which title is the song's, when the instance's name, Task 1's and the record's disagree.
-           "is-title")
+           "is-title",
+           # A release's recorded album or video the platform no longer has: read it as it is now.
+           "album-gone", "video-gone")
 DISTRIBUTOR = ("live", "scheduled", "in_review", "processing", "needs_fix", "rejected", "taken_down", "unknown",
                "absent", "not verified")
 LEGACY_ANSWERS = ("keep", "upscale", "regenerate")

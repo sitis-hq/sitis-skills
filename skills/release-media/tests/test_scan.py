@@ -810,23 +810,33 @@ class DistroKid(ScanCase):
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files([p]))
         self.assertEqual((code, out["code"]), (2, "DISTROKID_NOT_VERIFIED"))
 
-    def test_a_list_missing_a_release_the_records_place_on_distrokid_is_not_whole(self):
-        # Review 5 (R5D-4): an expanded list may still lack rows (a scroll with no control, rows that come
-        # after the button's words change); the recipe's records know releases that are on DistroKid, and
-        # a list without one of them is not the whole list, so nothing in it is absent.
+    def test_another_releases_recorded_album_missing_from_the_list_does_not_stop_this_one(self):
+        # A release taken down leaves My Music; its record keeps the album id. That is the other release's
+        # question: the list is whole by its button, and this release is read as usual.
         r = self.begun()
         r.put(f"release:{OTHER_SPEC}", {"spec": OTHER_SPEC, "title": "Paper Moon", "albumuuid": A3})
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
-        self.assertEqual((code, out["code"]), (2, "DISTROKID_NOT_VERIFIED"), out)
-        self.assertIn(A3, out["error"])
-        r.cmr("scan", "begin")
-        r.put("publish:distrokid:paper-moon", {"albumuuid": A3, "status": "published"})
-        r.put(f"release:{OTHER_SPEC}", {"spec": OTHER_SPEC, "title": "Paper Moon"})
-        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
-        self.assertEqual((code, out["code"]), (2, "DISTROKID_NOT_VERIFIED"), out)  # an older record's too
-        r.cmr("scan", "begin")
-        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon"), row(A3, "Rain")])]))
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.records()[SCAN_KEY]["distrokid"]["state"], "absent")
+
+    def test_this_releases_recorded_album_missing_from_the_list_is_asked_about_this_release(self):
+        # The release's own album is not on My Music (taken down, or a wrong record): its state is the
+        # owner's to say, so it is not verified until he answers, and nothing is taken as absent.
+        for key, data in ((f"release:{SPEC}", {"spec": SPEC, "albumuuid": A3}),
+                          ("publish:distrokid:night-bus", {"albumuuid": A3, "status": "published"})):
+            r = self.begun()
+            r.put(key, data)
+            files = r.distrokid_files([page([row(A2, "Paper Moon")])])
+            code, out = r.cmr("scan", "distrokid", *files)
+            self.assertEqual(code, 0, out)
+            part = r.records()[SCAN_KEY]["distrokid"]
+            self.assertEqual((part["state"], part["question"]["open"]), ("not verified", [A3]), key)
+            self.assertIn(A3, part["reason"])
+            choice = next(c for c in out["choices"] if c["action"] == "album-gone")
+            r.replies(choice["label"])
+            code, out = r.cmr("scan", "distrokid", *files, "--answers", out["offer"])
+            self.assertEqual(code, 0, out)
+            self.assertEqual(r.records()[SCAN_KEY]["distrokid"]["state"], "absent", key)
 
     def test_a_whole_list_without_the_song_is_absent(self):
         r = self.begun()

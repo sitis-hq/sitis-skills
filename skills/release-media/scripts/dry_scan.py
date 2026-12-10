@@ -96,7 +96,7 @@ def tokens(text: str) -> list[str]:
 
 def song_key_words(title: str) -> list[str]:
     """A title's words as the older `publish:distrokid:<song>` keys spell them: apostrophes dropped, so
-    "Don't Stop" is `dont-stop`, not "don t stop"."""
+    "Don't Stop" is `dont-stop`, not "don t stop" (`cmr.song_key_words`, for the scan's own use)."""
     return tokens(re.sub(r"['\u2019]", "", title or ""))
 
 
@@ -179,7 +179,7 @@ def main() -> int:
         yt_ok = False
 
     pages = [json.loads(Path(f).read_text(encoding="utf-8")) for f in a.list_page]
-    listing = distrokid.read_list(pages, a.artist, known=cmr.known_albums(own))
+    listing = distrokid.read_list(pages, a.artist)
     # The owner compares `rows_read` with the releases My Music shows him, and `toggle_text` with the list's
     # button: My Music states no count, so the button's words are what proves the list whole.
     report["listing"] = {"verified": listing["verified"], "reason": listing.get("reason"),
@@ -249,7 +249,14 @@ def main() -> int:
             row["distrokid_match"] = {"result": found["result"], "reasons": found.get("reasons"),
                                       "candidates": [c["albumuuid"] for c in found.get("candidates") or []],
                                       "list_whole": list_whole, "on_confirmed_wording": bool(listing["verified"])}
-            if found["result"] == "absent" and listing["verified"]:
+            have = {r["albumuuid"].lower() for r in listing["rows"]}
+            gone = [x for x in cmr.recorded_albums(own, spec, title) if x.lower() not in have] \
+                if listing["verified"] else []
+            if gone:
+                # As the real scan: the owner is asked about this release only, and it stays not verified.
+                row["distrokid_question"] = {"recorded_album_not_listed": gone}
+                dk_part["reason"] = f"the records give it album {', '.join(gone)}, which My Music does not list: asked"
+            elif found["result"] == "absent" and listing["verified"]:
                 dk_part = {"state": "absent", "as_of": now, "title_tokens": distrokid.tokens(title)}
             elif found["result"] == "listed":
                 entry = found["entry"]
