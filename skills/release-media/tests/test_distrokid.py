@@ -344,13 +344,14 @@ def edit_link() -> dict:
 
 def live_dom(*, title: str = "Night Bus", status: str = DELIVERED, link: str = "status") -> list:
     """The page as nested elements. `link`: "status" (beside the sentence, as live), "title" (inside the
-    title's branch), "none" (absent), or "header" (a direct child of the whole header)."""
+    title's branch), "none" (absent), "header" (a direct child of the whole header), or "two" (beside the
+    sentence and again in the header)."""
     facts = div(div(title), div(FACTS[1]), div(*[div(x) for x in FACTS[2:]]))
     if link == "title":
         facts = div(div(title), div(FACTS[1]), edit_link(), div(*[div(x) for x in FACTS[2:]]))
-    status_branch = div(div(div(ICON), div(status)), *([edit_link()] if link == "status" else []))
+    status_branch = div(div(div(ICON), div(status)), *([edit_link()] if link in ("status", "two") else []))
     rest = div(*[div(x) for x in REST])
-    header = div(facts, div(status_branch, rest), *([edit_link()] if link == "header" else []))
+    header = div(facts, div(status_branch, rest), *([edit_link()] if link in ("header", "two") else []))
     nav = div({"tag": "a", "href": "https://distrokid.com/mymusic/", "children": ["My Music"]})
     return [nav, header]
 
@@ -383,6 +384,21 @@ class LiveReleasePage(unittest.TestCase):
             with self.subTest(block=block):
                 self.assertEqual(self.read(block=block)["state"], "unknown")
 
+    # Verification 2, V2-1: "live" only from the delivered sentence itself, never from a "delivered" in a
+    # sentence that negates it or puts it ahead.
+    def test_a_negated_or_future_delivery_is_no_live(self):
+        for status in ("This single has not been delivered to stores yet.",
+                       "This single will be delivered to stores on January 9.",
+                       "This single was not successfully processed and delivered to stores.",
+                       "This single is live."):
+            with self.subTest(status=status):
+                self.assertEqual(self.read(status=status)["state"], "unknown")
+
+    # Verification 2, V2-3: only DistroKid's own wording of the sentence is read.
+    def test_another_wording_of_the_sentence_is_not_read(self):
+        self.assertEqual(self.read(status="Your single was successfully processed and delivered to stores.")["state"],
+                         "unknown")
+
     def test_a_state_word_in_the_title_leaves_the_state_unknown(self):
         for title in ("Rejected", "Taken Down", "Under Review", "Upcoming"):
             with self.subTest(title=title):
@@ -397,6 +413,14 @@ class LiveReleasePage(unittest.TestCase):
         page = live_release()
         del page["status_block"]
         self.assertEqual(distrokid.read_release(page, "TestArtist", TODAY)["state"], "unknown")
+
+    # Verification 2, V2-2: without the field nothing is guessed, not even from a short line by the date.
+    def test_a_capture_without_the_status_block_reads_no_state_next_to_the_date(self):
+        for label in ("Live Nation Records", "Scheduled Records"):
+            with self.subTest(label=label):
+                got = distrokid.read_release(release(f"Record Label: {label}\nRelease date: February 27, 2026"),
+                                             ARTIST, TODAY)
+                self.assertEqual(got["state"], "unknown")
 
     def test_labels_match_whole_words_only(self):
         page = live_release(title="Upcoming Isrcs")
@@ -420,6 +444,9 @@ class LiveReleasePage(unittest.TestCase):
     def test_a_page_without_the_link_gives_no_block(self):
         self.assertEqual(ListPage.capture(self, live_dom(link="none"))["status_block"], "")
 
+    def test_two_controls_give_no_block(self):
+        self.assertEqual(ListPage.capture(self, live_dom(link="two"))["status_block"], "")
+
     def test_a_link_whose_parent_is_the_whole_header_gives_no_block(self):
         self.assertEqual(ListPage.capture(self, live_dom(link="header"))["status_block"], "")
 
@@ -430,15 +457,17 @@ class ReleasePage(unittest.TestCase):
     def state(self, text: str, status_text: str | None = None) -> dict:
         return distrokid.read_release(release(text, status_text=status_text), ARTIST, TODAY)
 
+    # Each state as the page's status elements name it; a capture without them or the status block
+    # gives none (verification 2, V2-2).
     def test_each_state_is_read_from_the_pages_own_words(self):
         cases = {
-            "live": (f"Release date: February 27, 2026\n{self.FULL}\nLive in 26 stores", None),
+            "live": (f"Release date: February 27, 2026\n{self.FULL}", "Live in 26 stores"),
             "scheduled": (f"Release date: 2027-01-15\n{self.FULL}", "Upcoming"),
-            "in_review": (f"Release date: 2027-01-15\n{self.FULL}\nIn review", None),
+            "in_review": (f"Release date: 2027-01-15\n{self.FULL}", "In review"),
             "processing": ("Release date: 2027-01-15\nUPC: pending\nISRC: pending", "Processing"),
-            "needs_fix": (f"Release date: 2027-01-15\n{self.FULL}\nAction required: change the cover", None),
-            "rejected": (f"Release date: 2027-01-15\n{self.FULL}\nRejected by stores", None),
-            "taken_down": (f"Release date: February 27, 2026\n{self.FULL}\nTaken down", None),
+            "needs_fix": (f"Release date: 2027-01-15\n{self.FULL}", "Action required: change the cover"),
+            "rejected": (f"Release date: 2027-01-15\n{self.FULL}", "Rejected by stores"),
+            "taken_down": (f"Release date: February 27, 2026\n{self.FULL}", "Taken down"),
         }
         for want, (text, status) in cases.items():
             got = self.state(text, status)
@@ -447,7 +476,7 @@ class ReleasePage(unittest.TestCase):
     def test_help_text_elsewhere_on_the_page_does_not_set_the_state(self):
         help_text = ("\n\n\n\n\nHelp\nIf a store has rejected your release, contact us and we will look into it."
                      "\nAction required? Read our guide on what needs your attention before release day.")
-        live = self.state(f"Release date: February 27, 2026\n{self.FULL}\nLive in 26 stores{help_text}")
+        live = self.state(f"Release date: February 27, 2026\n{self.FULL}{help_text}", "Live in 26 stores")
         self.assertEqual(live["state"], "live")
         boxed = self.state(f"Release date: February 27, 2026\n{self.FULL}{help_text}", "Live")
         self.assertEqual(boxed["state"], "live")

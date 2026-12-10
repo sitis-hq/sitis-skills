@@ -20,8 +20,8 @@ which is never read as "not listed".
 
 A state is read only from the page's status (the capture's `status_text`), else from the "Edit Release"
 control's own parent (`status_block`), which on the live page holds one sentence, "This single was
-successfully processed and delivered to stores.", else, for a capture without it, from short lines next
-to the release date; never from words anywhere on the page (help text and banners say "rejected" too); a
+successfully processed and delivered to stores." (`live` only from that sentence), and from nothing
+else: never from words anywhere on the page (help text and banners say "rejected" too); a
 listing whose state is not shown is `unknown`, still listed and so still out.
 
 The words a state is read from are DistroKid's as far as they are known without its help pages (they
@@ -61,8 +61,6 @@ STATE_WORDS = (
     ("scheduled", re.compile(r"\b(?:upcoming|scheduled)\b", re.I)),
     ("live", re.compile(r"\b(?:live|in stores|delivered)\b", re.I)),
 )
-NEAR_DATE_LINES = 4   # lines either side of the release date a state may be read from
-SHORT_LINE_WORDS = 8  # a longer line is a sentence (help text), not a status
 CREDIT = re.compile(r"\b(?:feat|ft|featuring)\b\.?", re.I)
 # An artist line naming more than one artist: a credit, never the account's artist alone.
 SHARED = re.compile(r"(?:^|\s)(?:&|x|with|and|feat\.?|ft\.?|featuring)(?:\s|$)|,", re.I)
@@ -125,16 +123,6 @@ def _labelled(text: str, label: str) -> str | None:
     # A whole word: "Upcoming" on a title line is not the "UPC" label (review 6, R6-5).
     m = re.search(rf"(?im)^\s*{label}\b\s*:?\s*(.+)$", text)
     return m.group(1).strip() if m else None
-
-
-def _near_date(text: str) -> str:
-    """The short lines around the release date: where a release page shows its status."""
-    lines = text.splitlines()
-    at = next((i for i, line in enumerate(lines) if re.search(r"(?i)release date", line)), None)
-    if at is None:
-        return ""
-    near = lines[max(0, at - NEAR_DATE_LINES):at + NEAR_DATE_LINES + 1]
-    return "\n".join(line for line in near if len(line.split()) <= SHORT_LINE_WORDS)
 
 
 def signed_in(page: dict[str, Any], artist: str) -> str | None:
@@ -284,6 +272,11 @@ PADDING = " \t\u00a0" + "".join(chr(c) for c in range(0xE000, 0xF900))
 # The release's status sentence as DistroKid words it ("This single was successfully processed and
 # delivered to stores."); any other line in that place is not read as a state.
 STATUS_SENTENCE = re.compile(r"^this (?:single|album|ep|release)\b", re.I)
+# The one sentence `live` is read from, as the live page words it (the third dry-scan pass).
+DELIVERED_SENTENCE = re.compile(
+    r"this (?:single|album|ep|release) was successfully processed and delivered to stores\.?", re.I)
+# A status sentence that negates or defers what it names states nothing yet.
+NOT_YET = re.compile(r"\b(?:not|never|yet|will|once|until|soon)\b|n't\b", re.I)
 
 
 def _page_title(text: str, artist: str) -> str | None:
@@ -312,23 +305,30 @@ def read_release(page: dict[str, Any], artist: str, today: str) -> dict[str, Any
     status_text = page.get("status_text")
     # Where the state is read: the page's status elements; else the "Edit Release" control's own parent,
     # which on the live page holds the status sentence and the control only (the third dry-scan pass's
-    # snapshot); else, for a capture without that field, the short lines next to the date. The parent must
-    # hold exactly one line besides the control, and that line must read as the release's status sentence
-    # ("This single …"): a parent holding the title, a banner or anything more gives no state, and nor
-    # does a song title that itself reads as a state (review 6, R6-2). Never the page at large.
+    # snapshot); never the page at large, and nothing for a capture without that field (verification 2,
+    # V2-2: the lines next to the date hold the record label, whose name may read as a state). The parent
+    # must hold exactly one line besides the control, and that line must read as the release's status
+    # sentence ("This single …"): a parent holding the title, a banner or anything more gives no state, and
+    # nor does a song title that itself reads as a state (review 6, R6-2). `live` comes only from the
+    # delivered sentence itself, and a sentence that negates or defers gives none (V2-1).
     block = page.get("status_block")
     title_words = False
     if isinstance(status_text, str) and status_text.strip():
-        scope = str(status_text)
+        named = [name for name, rx in STATE_WORDS if rx.search(status_text)]
     elif isinstance(block, str):
         lines = [x.strip(PADDING) for x in block.splitlines()]
         lines = [x for x in lines if x and x.lower() != "edit release"]
-        scope = lines[0] if len(lines) == 1 and STATUS_SENTENCE.match(lines[0]) else ""
+        line = lines[0] if len(lines) == 1 and STATUS_SENTENCE.match(lines[0]) else ""
+        if not line or NOT_YET.search(line):
+            named = []
+        elif DELIVERED_SENTENCE.fullmatch(line):
+            named = ["live"]
+        else:
+            named = [name for name, rx in STATE_WORDS if name != "live" and rx.search(line)]
         title = _page_title(text, artist)
         title_words = bool(title) and any(rx.search(title) for _, rx in STATE_WORDS)
     else:
-        scope = _near_date(text)
-    named = [name for name, rx in STATE_WORDS if rx.search(scope)]
+        named = []
     if not named or title_words:
         state = "unknown"  # no state shown, or none that is surely the release's: listed, so out
     elif len(named) > 1:
