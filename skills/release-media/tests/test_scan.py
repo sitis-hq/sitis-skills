@@ -1131,20 +1131,50 @@ class Title(ScanCase):
         self.assertEqual((code, out["code"]), (2, "TITLE_UNCONFIRMED"), out)
 
     # Task 1 names the instance after the song once its title is known (1.7a), so with no Title row and
-    # no recorded title the name is the title, unless it is still the name the platform gave: the
-    # recipe's name (a manual start), or that name and the fire's date (a schedule's default pattern).
-    def test_without_task_ones_title_or_a_record_the_instances_own_name_is_the_title(self):
+    # no recorded title the name is the song's title only as a candidate: it binds the release when a row
+    # or a video is found under it, and when nothing is, the owner is asked; it never reads as "absent"
+    # (review 6, R6-1). The platform's default names are asked at once.
+    def test_without_task_ones_title_a_name_that_finds_the_song_is_its_title(self):
         r = self.unrecorded("Glass Harbor", None)
-        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
-        self.assertEqual(code, 0, out)
-        self.assertEqual(r.records()[SCAN_KEY]["distrokid"]["title_tokens"], ["glass", "harbor"])
+        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A1, "Glass Harbor"),
+                                                                       row(A2, "Paper Moon")])]))
+        self.assertEqual((code, out.get("next"), out.get("albumuuid")), (0, "release-page", A1), out)
         self.assertEqual(r.messages(), [])
+
+    def test_without_task_ones_title_a_name_that_finds_nothing_is_asked_never_absent(self):
+        names = ("Glass Harbor", "Create Music Release — {date}", "Create Music Release (2)",
+                 "Create Music Release copy", "Release 12/10/2026", "New release")
+        for name in names:
+            with self.subTest(name=name):
+                r = self.unrecorded(name, None)
+                code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
+                self.assertEqual((code, out["code"]), (2, "TITLE_UNCONFIRMED"), out)
+                self.assertNotEqual(((r.records().get(SCAN_KEY) or {}).get("distrokid") or {}).get("state"), "absent")
+                r.cmr("scan", "begin")
+                code, out = r.cmr("scan", "youtube", *r.youtube_files([]))
+                self.assertEqual((code, out.get("code")), (2, "TITLE_UNCONFIRMED"), out)
+
+    def test_a_renamed_recipes_old_name_is_asked(self):
+        r = self.unrecorded("Create Music Release", None)
+        r.save("templates.json", [{"specTemplateId": "elsewhere", "name": "Music Release v2"}])
+        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
+        self.assertEqual((code, out["code"]), (2, "TITLE_UNCONFIRMED"), out)
+
+    def test_a_name_the_song_was_found_under_on_distrokid_reads_the_channel_as_it_is(self):
+        # The distributor listed the song under the name: the title is bound, and a channel without the
+        # song is a channel without it.
+        r = self.unrecorded("Glass Harbor", None)
+        r.put(SCAN_KEY, {**r.records()[SCAN_KEY], "distrokid": {
+            "state": "live", "as_of": "9999-01-01T00:00:00.000Z", "title_tokens": ["glass", "harbor"],
+            "albumuuid": A1}})
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([]))
+        self.assertEqual(code, 0, out)
 
     def test_a_name_the_platform_gave_is_still_asked(self):
         for name in ("Create Music Release", "Create Music Release · 12/10/2026", "Create Music Release 2026-12-10"):
             with self.subTest(name=name):
                 r = self.unrecorded(name, None)
-                code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
+                code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Create Music Release")])]))
                 self.assertEqual((code, out["code"]), (2, "TITLE_UNCONFIRMED"), out)
 
     def test_when_the_recipes_name_cannot_be_read_the_name_is_asked(self):

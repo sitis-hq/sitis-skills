@@ -204,10 +204,12 @@ def main() -> int:
         name, first = r.get("instance_name"), r.get("task_one_title")
         named = [t for t in (first, name, (release or {}).get("title")) if t and tokens(t)]
         agree = bool(first) and all(tokens(t) == tokens(first) for t in named)
+        candidate = False
         if not first and name and all(tokens(t) == tokens(name) for t in named):
-            # As the real scan: with no Title row and no other recorded title, a name the platform did not
-            # give is the title (Task 1 names the instance after the song); unknown without --recipe-name.
-            agree = a.recipe_name is not None and not cmr.default_instance_name(name, a.recipe_name)
+            # As the real scan: with no Title row and no other recorded title, a name that does not look
+            # like the platform's is the title as a candidate, bound only when the song is found under it
+            # (below); unknown without --recipe-name.
+            candidate = agree = a.recipe_name is not None and not cmr.default_instance_name(name, a.recipe_name)
         title = first or name
         if not title or not tokens(title):
             sys.exit(f"{spec}: neither Task 1's title nor the instance's name has words")
@@ -287,6 +289,19 @@ def main() -> int:
                 else:
                     dk_part["reason"] = f"listed as {entry['albumuuid']}; its release page is not captured yet"
                     row["release_page_needed"] = entry["albumuuid"]
+        found_any = (row.get("distrokid_match") or {}).get("result") in ("listed", "ask") or any(
+            (row.get("youtube") or {}).get(k) for k in ("public", "scheduled", "private", "questions"))
+        if candidate and not found_any:
+            # As the real scan: nothing found under a candidate title is the owner's title question, never
+            # "absent" (review 6, R6-1).
+            row["title"]["agree"] = False
+            title_diffs.append({"spec": spec, "instance_name": name, "task_one_title": first,
+                                "record_title": (release or {}).get("title"),
+                                "reason": "nothing was found under the instance's name"})
+            dk_part = {"state": "not verified", "reason": "the title is asked: nothing was found under the "
+                       "instance's name", "as_of": now, "title_tokens": distrokid.tokens(title)}
+            if yt_part is not None:
+                yt_part["verified"] = False
         row["distrokid"] = {k: dk_part.get(k) for k in ("state", "reason", "albumuuid", "release_date", "upc",
                                                         "isrc", "stores") if dk_part.get(k) is not None}
         scan = {k: v for k, v in (("youtube", yt_part), ("distrokid", dk_part)) if v}

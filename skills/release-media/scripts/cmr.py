@@ -1248,39 +1248,56 @@ def title_answer(ctx: RunContext, candidates: list[str]) -> str | None:
 # What the platform names an instance until someone renames it: a manual start takes the recipe's name as
 # it is (createSpecFromTemplateWorkflow: `command.name ?? template.name`); a schedule's fire renders its
 # pattern, by default the recipe's name and the fire's date ("{{template.name}} · {{date.short}}", M/D/YYYY;
-# the database's older default "{{template.name}} {{date}}", YYYY-MM-DD; or the ISO time, {{ts}}).
-FIRE_DATE = re.compile(r"\s*(?:[·\-–—]\s*)?(?:\d{4}-\d{2}-\d{2}(?:T[0-9:.]+Z?)?|\d{1,2}/\d{1,2}/\d{4})\s*$")
+# the database's older default "{{template.name}} {{date}}", YYYY-MM-DD; or the ISO time, {{ts}}). A
+# dialog-made schedule holds the recipe's name as it was then, an unknown token stays literal ("{date}"),
+# and a person may name an instance anything. No list of shapes is complete, so this only asks early: a
+# name it lets through is still a candidate, never a title that can read "absent" (review 6, R6-1).
+PLATFORM_SHAPED = re.compile(r"[{}]|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4}|\(\d+\)|\bcopy\b", re.I)
+GENERIC_NAME_WORDS = {"new", "release", "releases", "untitled", "instance", "draft", "create", "music", "spec",
+                      "copy", "single", "song", "test"}
+
+
+def _has_run(words: list[str], run: list[str]) -> bool:
+    return bool(run) and any(words[i:i + len(run)] == run for i in range(len(words) - len(run) + 1))
 
 
 def default_instance_name(name: str, recipe_name: str, recipe_id: str | None = None) -> bool:
-    """Whether `name` is still one the platform gave this recipe's instance, so it says nothing of the song.
-    `recipe_name` is the recipe's name, or "" when the name is not this recipe's."""
-    base = FIRE_DATE.sub("", name).strip()
-    if not distrokid.tokens(base) or (recipe_id and base.lower() == recipe_id.lower()):
+    """Whether `name` looks like one the platform gave, so it is asked at once. `recipe_name` is the
+    recipe's name, or "" when it is not known."""
+    words = distrokid.tokens(name)
+    if not words or PLATFORM_SHAPED.search(name) or (recipe_id and recipe_id.lower() in name.lower()):
         return True
-    return bool(recipe_name) and distrokid.tokens(base) == distrokid.tokens(recipe_name)
+    if all(w in GENERIC_NAME_WORDS for w in words):
+        return True
+    return _has_run(words, distrokid.tokens(recipe_name or ""))
 
 
 def recipe_name(ctx: RunContext, name: str) -> str | None:
-    """This recipe's name when `name` (less a fire's date) finds it, "" when the name finds no template of
-    this process, None when the recipes cannot be read (then nothing is taken as the title). Found by name:
-    a step has no read of its template by id; only this process's own template counts."""
-    base = FIRE_DATE.sub("", name).strip()
-    if len(base) < 2:
-        return None
+    """This recipe's own name, "" when no search finds it, None when the recipes cannot be read. A step has
+    no read of its template by id, so it is searched by the name's words (each a substring a template name
+    holds), keeping only this process's own template: a renamed recipe is found by what they share."""
     from release_media.proc import platform
-    try:
-        found = (platform(["find-spec-template", "--name", base, "--project-id", ctx.project_id, "--limit", "50"])
-                 or {}).get("templates") or []
-    except Refusal:
-        return None
-    own = [t.get("name") for t in found if t.get("specTemplateId") == ctx.process_id]
-    # Another template matched, or none did: the name is not this recipe's, so it is the person's.
-    return own[0] if own else ""
+    needles = [w for w in dict.fromkeys(distrokid.tokens(name)) if len(w) >= 3][:4]
+    for needle in needles:
+        try:
+            found = (platform(["find-spec-template", "--name", needle, "--project-id", ctx.project_id,
+                               "--limit", "50"]) or {}).get("templates") or []
+        except Refusal:
+            return None
+        own = [t.get("name") for t in found if t.get("specTemplateId") == ctx.process_id]
+        if own:
+            return own[0]
+    return ""
 
 
 def release_title(ctx: RunContext, release: dict[str, Any] | None) -> str:
-    """The title a release is read under, bound to the song: never a name nothing checked.
+    return bound_title(ctx, release)[0]
+
+
+def bound_title(ctx: RunContext, release: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
+    """The title a release is read under, bound to the song: never a name nothing checked; and, when it is
+    only a candidate (the instance's name, with no Title row and no recorded title), what the owner is
+    asked if nothing is found under it.
 
     Task 1 approves the song's title with the owner and names the instance after it before anything is
     read (1.7a), so in Task 1 the instance's name is the title. Every later step reads it only when the
@@ -1294,6 +1311,7 @@ def release_title(ctx: RunContext, release: dict[str, Any] | None) -> str:
     if data.get("spec_id") and data["spec_id"] != ctx.spec_id:
         raise Refusal("RUN_CONTEXT_MISSING", f"this chat's instance is {data['spec_id']}, not {ctx.spec_id}")
     name = data.get("spec_name")
+    candidate = None
     if ctx.step_title == TEXT_STEP:
         title, source = name, "the instance's name"
     else:
@@ -1306,12 +1324,15 @@ def release_title(ctx: RunContext, release: dict[str, Any] | None) -> str:
         elif first and len(candidates) == 1:
             title, source = first, f"{TEXT_STEP}'s Title row"
         elif (not first and len(candidates) == 1 and name and distrokid.tokens(name) == distrokid.tokens(candidates[0])
+              and title_answer(ctx, candidates) is None
               and (known := recipe_name(ctx, name)) is not None
               and not default_instance_name(name, known, ctx.process_id)):
             # No Title row, and no record says otherwise: Task 1 names the instance after the song once
-            # its title is known (1.7a), so a name the owner or Task 1 gave is the title; one the
-            # platform gave is not, and is asked.
-            title, source = name, "the instance's name (no Title row; Task 1 names the instance after the song)"
+            # its title is known (1.7a), so the name is the song's title as a candidate. It binds only
+            # when the song is found under it; a scan that finds nothing asks the owner instead of
+            # reading "absent" (review 6, R6-1). A name that looks like the platform's is asked at once.
+            title, source = name, "the instance's name (no Title row; a candidate until the song is found)"
+            candidate = {"first": None, "name": name, "recorded": recorded, "candidates": candidates}
         else:
             title = title_answer(ctx, candidates)
             if title is None:
@@ -1320,14 +1341,29 @@ def release_title(ctx: RunContext, release: dict[str, Any] | None) -> str:
     if not distrokid.tokens(title or ""):
         raise Refusal("TITLE_MISSING", f"{source} gives no title with words ({title!r}): Task 1 names the instance "
                       "after the approved song before the platforms are read")
-    return title
+    return title, candidate
+
+
+def found_under(part: dict[str, Any] | None, title: str) -> bool:
+    """Whether a part read under this title found the song: a listing, or a video of it."""
+    part = part or {}
+    if part.get("title_tokens") != distrokid.tokens(title):
+        return False
+    return exposure._listed(part.get("state")) or bool(part.get("public") or part.get("scheduled")
+                                                         or part.get("private"))
+
+
+def unconfirmed_candidate(ctx: RunContext, candidate: dict[str, Any], title: str, where: str) -> Refusal:
+    return title_question(ctx, **candidate, note=f"nothing on {where} or elsewhere was found under {title!r}, and a "
+                          "name nothing was found under is never read as \"not out\"")
 
 
 def title_question(ctx: RunContext, first: str | None, name: str | None, recorded: str | None,
-                   candidates: list[str]) -> Refusal:
+                   candidates: list[str], note: str | None = None) -> Refusal:
     """Ask the owner which title is the song's (once per set of titles), and refuse until he has said."""
     said = [f"{TEXT_STEP} approved {first!r}" if first else f"{TEXT_STEP} has no passed summary with a Title row",
-            f"the instance is named {name!r}"] + ([f"the release record says {recorded!r}"] if recorded else [])
+            f"the instance is named {name!r}"] + ([f"the release record says {recorded!r}"] if recorded else []) \
+        + ([note] if note else [])
     asked = None
     shown = [[distrokid.tokens(c.get("title") or "") for c in o.get("choices") or []] for o in open_offers(ctx, "title")]
     if candidates and ctx.started_by == "person" and [distrokid.tokens(c) for c in candidates] not in shown:
@@ -2002,7 +2038,7 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     items = uploads.get("items") or []
     videos = uploads.get("videos") or []
     release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
-    title = release_title(ctx, release)
+    title, candidate = bound_title(ctx, release)
     seconds = audio_seconds(ctx)
     if seconds is None:
         raise Refusal("AUDIO_LENGTH_MISSING", "the song's own length is unknown (no audio record and no audio file of "
@@ -2027,6 +2063,9 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     gone = [v for v in lost if ctx.spec_id in by_video.get(v, set())
             and answers.get(v, {}).get("action") != "video-gone"]
     questions = questions + [{"video_id": v, "gone": True} for v in gone]
+    if candidate and not (public or scheduled or private or unknown or questions) \
+            and not found_under((data or {}).get("distrokid"), title):
+        raise unconfirmed_candidate(ctx, candidate, title, "the channel")
     out: dict[str, Any] = {}
     asked = None
     # A question is sent only when something no question lists must be asked: an upload an open question
@@ -2202,7 +2241,7 @@ def scan_distrokid(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
         scan_claim_holds(ctx, scan_record(ctx)[0])
     artist = config_value("MUSIC_PERFORMER_NAME")
     release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
-    title = release_title(ctx, release)
+    title, candidate = bound_title(ctx, release)
     title_tokens = distrokid.tokens(title)
     pages = [read_json_file(f, "--list-file") for f in a.list_file]
     release_recs = memory.query_all(ctx, "release:")
@@ -2261,6 +2300,8 @@ def scan_distrokid(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
             return {"dry_run": True, "distrokid": part}
         write_part(ctx, "distrokid", part)
         return {"distrokid": part, **(asked or {})}
+    if found["result"] == "absent" and candidate and not found_under((scan_record(ctx)[0] or {}).get("youtube"), title):
+        raise unconfirmed_candidate(ctx, candidate, title, "My Music")
     if found["result"] == "absent":
         part = {"state": "absent", **base}
     elif found["result"] == "ask":

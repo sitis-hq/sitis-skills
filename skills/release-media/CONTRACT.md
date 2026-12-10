@@ -256,11 +256,13 @@ is `not verified`, or a question to the owner.
   the instance's name, which that step sets to the title the owner approved, before anything is read. In
   every later step it is Task 1's latest passed summary's `Title` row, and the instance's name and the
   release record's title must equal it (as words). When Task 1 has no `Title` row and the record has no
-  other title, the instance's name is the title (Task 1 names the instance after the song once its title
-  is known), unless it is still the name the platform gave: the recipe's name (a manual start), or that
-  name and the fire's date (a schedule's default pattern), or the recipe cannot be read to tell
-  (`find-spec-template`, this process's own template only). When the titles differ, or the name is such a
-  default, the owner is asked which title is the song's (buttons, once per set of titles, remembered) and
+  other title, the instance's name is the title as a candidate (Task 1 names the instance after the song
+  once its title is known): it binds when the song is found under it (a row on My Music, a video on the
+  channel, or the other part read under it found the song); a scan that finds nothing under it asks the
+  owner (`TITLE_UNCONFIRMED`) and never reads "absent". A name that looks like the platform's (the
+  recipe's name as a run of its words, a date, braces, "(2)", "copy", only generic words), or one whose
+  recipe cannot be read (`find-spec-template`), is asked at once. When the titles differ, or the name is
+  asked, the owner is asked which title is the song's (buttons, once per set of titles, remembered) and
   nothing is read until he has said (`TITLE_UNCONFIRMED`); a scheduled run asks nothing and stops.
 - **Questions.** A question is recorded only once its message was sent, and supersedes the older one of
   its subject then. Passing a superseded question's id is refused (`OFFER_SUPERSEDED`); a press on it

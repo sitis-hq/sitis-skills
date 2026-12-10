@@ -113,6 +113,17 @@ class DryScan(unittest.TestCase):
         report = self.scan(self.page(EXPANDED))
         self.assertEqual(sorted(d["spec"] for d in report["title_diffs"]), sorted([S1, S2]))
 
+    def test_a_name_nothing_is_found_under_is_a_title_question_never_absent(self):
+        self.releases([{"spec": S1, "instance_name": "Glass Harbor", "task_one_title": None, "audio_seconds": 200,
+                        "release": None}])
+        report = self.scan(self.page(EXPANDED), "--recipe-name", "Create Music Release")
+        row = self.by_spec(report)[S1]
+        self.assertFalse(row["title"]["agree"])
+        self.assertEqual([d["spec"] for d in report["title_diffs"]], [S1])
+        self.assertNotEqual(row["distrokid"]["state"], "absent")
+        self.assertNotIn("not_out_rests_on_absent", row)
+        self.assertNotEqual(row["fresh_for"]["submit"], "submit")
+
     def test_an_expanded_live_list_is_whole_and_its_rows_match(self):
         report = self.scan(self.page(EXPANDED, [live_row(A1, "Night Bus"), live_row(A2, "Paper Moon")]))
         self.assertEqual((report["listing"]["verified"], report["listing"]["toggle_text"]), (True, EXPANDED))
