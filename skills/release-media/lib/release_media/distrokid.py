@@ -18,10 +18,10 @@ list, an infinite scroll and a list still rendering look like a last page), and 
 proven while the page's words for it are unknown. Anything else is "not verified" with its reason,
 which is never read as "not listed".
 
-A state is read only from the page's status (the capture's `status_text`), else from the release's header
-card (`release_block`: the element around the release date holding "Edit Release", where the live page
-says "successfully processed and delivered to stores"), else, for a capture without the card, from short
-lines next to the release date; never from words anywhere on the page (help text and banners say "rejected" too); a
+A state is read only from the page's status (the capture's `status_text`), else from the "Edit Release"
+control's own parent (`status_block`), which on the live page holds one sentence, "This single was
+successfully processed and delivered to stores.", else, for a capture without it, from short lines next
+to the release date; never from words anywhere on the page (help text and banners say "rejected" too); a
 listing whose state is not shown is `unknown`, still listed and so still out.
 
 The words a state is read from are DistroKid's as far as they are known without its help pages (they
@@ -279,6 +279,22 @@ def match(title: str, artist: str, rows: list[dict[str, Any]]) -> dict[str, Any]
     return {"result": "ask", "entry": None, "candidates": candidates, "reasons": reasons}
 
 
+# What surrounds a line of the status block: spaces, no-break spaces and icon glyphs (private use).
+PADDING = " \t\u00a0" + "".join(chr(c) for c in range(0xE000, 0xF900))
+# The release's status sentence as DistroKid words it ("This single was successfully processed and
+# delivered to stores."); any other line in that place is not read as a state.
+STATUS_SENTENCE = re.compile(r"^this (?:single|album|ep|release)\b", re.I)
+
+
+def _page_title(text: str, artist: str) -> str | None:
+    """The release's title: the line above the artist's own line in the page's header."""
+    lines = [x.strip() for x in text.splitlines()]
+    for i, line in enumerate(lines[1:], 1):
+        if _compact(line) == _compact(artist):
+            return lines[i - 1] or None
+    return None
+
+
 def read_release(page: dict[str, Any], artist: str, today: str) -> dict[str, Any]:
     """One release's page → {verified, reason, state, release_date, upload_date, upc, isrc, stores, albumuuid}."""
     why = signed_in(page, artist)
@@ -294,24 +310,22 @@ def read_release(page: dict[str, Any], artist: str, today: str) -> dict[str, Any
     upc = upc if upc and re.fullmatch(r"\d{12,14}", upc) else None
     isrc = isrc.upper() if isrc and re.fullmatch(r"[A-Za-z]{2}[A-Za-z0-9]{3}\d{7}", isrc) else None
     status_text = page.get("status_text")
-    # Where the state is read: the page's status elements; else the release's own header card (the
-    # capture's `release_block`, the smallest element around the release date that holds the "Edit
-    # Release" control), which on the live page holds the status as a sentence some lines below the date;
-    # else, for a capture without the card, the short lines next to the date. Never the page at large,
-    # whose banners and help text name other states.
-    block = page.get("release_block")
+    # Where the state is read: the page's status elements; else the "Edit Release" control's own parent,
+    # which on the live page holds the status sentence and the control only (the third dry-scan pass's
+    # snapshot); else, for a capture without that field, the short lines next to the date. The parent must
+    # hold exactly one line besides the control, and that line must read as the release's status sentence
+    # ("This single …"): a parent holding the title, a banner or anything more gives no state, and nor
+    # does a song title that itself reads as a state (review 6, R6-2). Never the page at large.
+    block = page.get("status_block")
     title_words = False
     if isinstance(status_text, str) and status_text.strip():
         scope = str(status_text)
-    elif isinstance(block, str) and block.strip():
-        # The card begins with the song's title and its artist, above the first labelled line; they are
-        # names, not a status, so they are left out, and a title that itself reads as a state ("Rejected",
-        # "Upcoming") leaves the state unknown rather than trusting the rest of the card (review 6, R6-2).
-        lines = [x.strip() for x in block.splitlines() if x.strip()]
-        first_label = next((i for i, x in enumerate(lines) if ":" in x), len(lines))
-        names = lines[:first_label]
-        title_words = any(rx.search(names[0]) for _, rx in STATE_WORDS) if names else False
-        scope = "\n".join(lines[first_label:])
+    elif isinstance(block, str):
+        lines = [x.strip(PADDING) for x in block.splitlines()]
+        lines = [x for x in lines if x and x.lower() != "edit release"]
+        scope = lines[0] if len(lines) == 1 and STATUS_SENTENCE.match(lines[0]) else ""
+        title = _page_title(text, artist)
+        title_words = bool(title) and any(rx.search(title) for _, rx in STATE_WORDS)
     else:
         scope = _near_date(text)
     named = [name for name, rx in STATE_WORDS if rx.search(scope)]

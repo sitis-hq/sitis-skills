@@ -18,12 +18,12 @@
 //                once "Show all releases" was pressed (lib/release_media/distrokid.py, WORDING)
 //   status_text  the text of the page's status elements (class or id naming a status), where a release
 //                page may show its state
-//   release_block  on a release page, the text of its header card: the smallest element around the
-//                "Release date" line that also holds the "Edit Release" control. The live page shows the
-//                release's state there as a sentence ("successfully processed and delivered to stores")
-//                some lines below the date; the parser reads a state from the status elements, else from
-//                this card, never from the page at large, whose banners name other states. A card over
-//                1,500 characters or holding the site's navigation is returned as "" (no card)
+//   status_block on a release page, the text of the "Edit Release" control's own parent element. On the
+//                live page (the third dry-scan pass's snapshot) that parent holds the release's status
+//                sentence ("This single was successfully processed and delivered to stores.") and the
+//                control, and nothing else; the header around the release date also holds the track list
+//                and extras, so no ancestor of the date is used. "" when the page has no such control, has
+//                more than one, or the parent is over 300 characters: then the state is unknown
 () => {
   // The same album ids the parser reads (lib/release_media/distrokid.py, ALBUM).
   const album = /albumuuid=([A-Za-z0-9-]{8,64})/;
@@ -59,26 +59,14 @@
     .map((el) => (el.innerText || "").trim())
     .filter((t) => t && t.length < 200)
     .join("\n");
-  // The release page's header card, found by the page's structure rather than by a count of lines: the
-  // smallest element around a shown "Release date" element that holds "Edit Release". A card that is too
-  // large, or holds the site's navigation, is the page at large with its banners, so it is no card and the
-  // state stays unknown (review 6, R6-2).
-  const CARD_MAX_CHARS = 1500;
-  const all = [...document.querySelectorAll("*")];
-  const shown = (el) => el.offsetParent !== null || el.getClientRects === undefined;
-  const dateEl = all.find((el) => /^\s*release date\b/i.test(el.innerText || "") && shown(el)
-    && ![...el.querySelectorAll("*")].some((k) => /^\s*release date\b/i.test(k.innerText || "")));
-  let card = null;
-  for (let up = dateEl; up && up !== document.body; up = up.parentElement) {
-    if ([...up.querySelectorAll("button, a")].some((b) => /^\s*edit release\s*$/i.test(b.innerText || ""))) {
-      card = up;
-      break;
-    }
-  }
-  if (card && ((card.innerText || "").length > CARD_MAX_CHARS
-      || [...card.querySelectorAll("a[href]")].some((a) => /\/mymusic\b/i.test(a.href)))) {
-    card = null;
-  }
+  // The release's status: the parent of the one "Edit Release" control (its text may carry icon glyphs),
+  // bounded so that a parent which is the whole header, or more, gives none (DistroKid's status sentence
+  // and the control are about 80 characters together).
+  const STATUS_MAX_CHARS = 300;
+  const edits = [...document.querySelectorAll("button, a")]
+    .filter((el) => /^[\s\uE000-\uF8FF]*edit release[\s\uE000-\uF8FF]*$/i.test(el.innerText || ""));
+  const holder = edits.length === 1 ? edits[0].parentElement : null;
+  const statusBlock = holder && (holder.innerText || "").length <= STATUS_MAX_CHARS ? (holder.innerText || "").trim() : "";
   return {
     url: location.href,
     status: (nav && nav.responseStatus) || 0,
@@ -87,6 +75,6 @@
     has_next: next,
     toggle_text: toggle ? (toggle.innerText || "").trim() : "",
     status_text: statusText,
-    release_block: card ? (card.innerText || "").trim() : "",
+    status_block: statusBlock,
   };
 }
