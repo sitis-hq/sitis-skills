@@ -104,6 +104,62 @@ class DryScan(unittest.TestCase):
                 got = self.by_spec(self.scan(self.page("Show fewer releases"), "--today", read_on))[S1]
                 self.assertEqual(got["youtube"]["nearby_unmatched"], want)
 
+    # The go-live dry scan answered "upload" for six released songs whose recorded full videos, two to three
+    # minutes long and titled with the subgenre, it had read as Shorts; nothing in the report flagged it.
+    def test_a_short_songs_recorded_full_video_is_out_and_its_subgenre_is_given_to_the_matcher(self):
+        vid, title = "aaaaaaaaaa1", f"{ARTIST} – Night Bus (Official Music Video) Melodic Trap"
+        video = {"video_id": vid, "title": title, "privacy": "public", "published_at": "2026-10-10T14:00:00Z",
+                 "duration_s": 150}
+        (self.dir / "channels.json").write_text(json.dumps({"channels": [{"channel_id": CHANNEL, "videos": 1}]}))
+        (self.dir / "uploads.json").write_text(json.dumps({"channel_id": CHANNEL, "items": [video], "videos": [video],
+                                                           "truncated": False}))
+        self.records("publish", [{"key": f"publish:{vid}", "data": {"v": 1, "video_id": vid, "release": S1,
+                                                                    "format": "long", "title": title,
+                                                                    "published_at": "2026-10-10T14:00:00Z"}}])
+        (self.dir / "state" / "match.json").write_text(json.dumps({"candidates": [{
+            "video_id": vid, "title": title, "duration_s": 150, "class": "ask", "status": "public",
+            "published_at": "2026-10-10T14:00:00Z", "story": False, "recorded": f"publish:{vid}",
+            "format": "long", "format_from": "record"}]}))
+        self.releases([{"spec": S1, "instance_name": "Night Bus", "task_one_title": "Night Bus", "audio_seconds": 149.2,
+                        "subgenre": "Melodic Trap", "release": None}])
+        report = self.scan(self.page(EXPANDED))
+        row = self.by_spec(report)[S1]
+        self.assertEqual(row["fresh_for"]["upload"], "full-out")
+        self.assertEqual(report["box_fact_diffs"], [])
+        argv = json.loads((self.dir / "state" / "match-calls.jsonl").read_text().splitlines()[-1])["argv"]
+        self.assertEqual(argv[argv.index("--ignore") + 1], "Melodic Trap")
+
+    def short_song(self, fmt: str, *, recorded: bool = True, drop_format: bool = False) -> dict:
+        vid, title = "aaaaaaaaaa1", f"{ARTIST} – Night Bus (Official Music Video) Melodic Trap"
+        video = {"video_id": vid, "title": title, "privacy": "public", "published_at": "2026-10-10T14:00:00Z",
+                 "duration_s": 150}
+        (self.dir / "channels.json").write_text(json.dumps({"channels": [{"channel_id": CHANNEL, "videos": 1}]}))
+        (self.dir / "uploads.json").write_text(json.dumps({"channel_id": CHANNEL, "items": [video], "videos": [video],
+                                                           "truncated": False}))
+        if recorded:
+            self.records("publish", [{"key": f"publish:{vid}", "data": {"v": 1, "video_id": vid, "release": S1,
+                                                                        "format": "long", "title": title}}])
+        c = {"video_id": vid, "title": title, "duration_s": 150, "class": "ask", "status": "public",
+             "published_at": "2026-10-10T14:00:00Z", "story": False, "recorded": f"publish:{vid}" if recorded else None,
+             "format": fmt, "format_from": "length"}
+        if drop_format:
+            del c["format"]
+        (self.dir / "state" / "match.json").write_text(json.dumps({"candidates": [c]}))
+        self.releases([{"spec": S1, "instance_name": "Night Bus", "task_one_title": "Night Bus", "audio_seconds": 149.2,
+                        "release": None}])
+        return self.scan(self.page(EXPANDED))
+
+    def test_a_recorded_full_video_the_scan_reads_as_a_short_is_a_box_fact_diff(self):
+        # What the go-live dry scan missed: the record says the release's full video, the scan says Short.
+        report = self.short_song("short")
+        self.assertEqual([d["what"] for d in report["box_fact_diffs"]],
+                         ["the scan reads a recorded full video as a Short"])
+        self.assertEqual(self.short_song("long")["box_fact_diffs"], [])
+
+    def test_a_refused_match_is_that_rows_error_not_the_whole_dry_scans(self):
+        row = self.by_spec(self.short_song("long", drop_format=True))[S1]
+        self.assertEqual(row["youtube"]["error"], "MATCH_FAILED")
+
     def test_it_ships_with_the_skill(self):
         self.assertTrue((SKILL / "scripts" / "dry_scan.py").is_file())
 

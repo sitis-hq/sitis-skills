@@ -91,12 +91,18 @@ elif cmd == "query-template-records":
     source = recs if own else foreign.get(opt("--spec-template-id"), {})
     ok([r for k, r in sorted(source.items()) if k.startswith(prefix)][: min(int(opt("--limit", "100")), 500)])
 elif cmd == "get-spec-context":
+    log("spec-context-calls.jsonl", [opt("--chat-id")])
     # Task 1's latest passed summary carries the song's title in its Title row ("title"; None: no summary).
     spec = load("spec.json", {"spec_name": "Night Bus"})
     title = spec.get("title", spec.get("spec_name"))
     tasks = [{"id": "t1", "name": "Create text content", "status": "completed", "order_index": 0,
               "artifacts": {"summary": f"|  |  |\n|---|---|\n| Title | {title} |\n| Style | Country |\n"
                                        "| Rhyme scheme | AABB |", "created_files": []}}] if title else []
+    # Task 2's latest passed summary carries the release's subgenre in its Subgenre row ("subgenre").
+    if spec.get("subgenre"):
+        tasks.append({"id": "t2", "name": "Generate audio", "status": "completed", "order_index": 1,
+                      "artifacts": {"summary": f"|  |  |\n|---|---|\n| Subgenre | {spec['subgenre']} |",
+                                    "created_files": []}})
     ok({"spec_id": spec.get("spec_id"), "spec_name": spec.get("spec_name"), "tasks": tasks})
 elif cmd == "find-spec-template":
     # The recipe's own template is "Create Music Release" unless a test says otherwise; null refuses.

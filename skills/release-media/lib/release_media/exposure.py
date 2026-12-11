@@ -61,14 +61,28 @@ def compute(scan: dict[str, Any] | None, publishes: list[dict[str, Any]], releas
               f"this release's title {title!r}: read it again", "as_of": dk.get("as_of")}
         dk_ok = False
 
+    # A record of this release that names a video `long` wins over the channel's reading of it. A scan made
+    # before the matcher read the formats this way (release-media 465199c and earlier) holds a two-minute
+    # song's full video as a Short, and the channel's entry, listed first, hid the record's: a public song
+    # read as having no full video. A record only ever makes a video long: a `short` one may be that older
+    # scan's own guess, written for an owner's "is the song". The scans already written stay until a step
+    # reads the channel again, which is why this holds here and not only in the matcher.
+    recorded = {p["video_id"]: "long" for p in publishes if p.get("video_id") and p.get("format") == "long"}
+
+    def entry(v: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+        got = {k: v.get(k) for k in keys if k in v}
+        if v.get("video_id") in recorded:
+            got["format"] = recorded[v["video_id"]]
+        return got
+
     public: list[dict[str, Any]] = []
     seen: set[str] = set()
     for p in [*((yt or {}).get("public") or []), *publishes]:
         vid = p.get("video_id")
         if vid and vid not in seen:
             seen.add(vid)
-            public.append({k: p.get(k) for k in ("video_id", "format", "published_at", "title", "story") if k in p})
-    scheduled = [{k: s.get(k) for k in ("video_id", "publish_at", "title", "format", "story") if k in s}
+            public.append(entry(p, ("video_id", "format", "published_at", "title", "story")))
+    scheduled = [entry(s, ("video_id", "publish_at", "title", "format", "story"))
                  for s in (yt or {}).get("scheduled") or []]
 
     if dk_ok:

@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_scan import PROFILE_TEMPLATE, SCAN_KEY, ScanCase, ScanRun  # noqa: E402
+from test_scan import PROFILE_TEMPLATE, SCAN_KEY, SPEC, ScanCase, ScanRun  # noqa: E402
 
 OTHER = "44444444-0000-4000-8000-000000000044"
 FAR = "9999-12-31T23:59:59.000Z"
@@ -54,6 +54,18 @@ class StoryCase(ScanCase):
 
 
 class NewRelease(StoryCase):
+    def test_a_short_songs_full_video_read_as_a_short_by_an_older_scan_still_anchors_the_story_shorts(self):
+        # A 150 s full video is under YouTube's Short limit; a scan made before the format came from the
+        # records held it as a Short, and the story Shorts stopped at MAIN_VIDEO_MISSING. The release's
+        # record says it is the full video.
+        r = self.story_run("2027-01-15")
+        self.youtube(r, scheduled=[{"video_id": "ffffffffff1", "format": "short", "publish_at": "2027-01-15T15:00:00Z",
+                                    "duration_s": 150}], full=None)
+        r.put("publish:ffffffffff1", {"v": 1, "video_id": "ffffffffff1", "release": SPEC, "format": "long",
+                                      "title": "x", "source": "Create Music Release"})
+        code, out = self.plan(r, "--now", "2026-12-09T12:00:00Z")
+        self.assertEqual((code, out.get("mode")), (0, "new"), out)
+
     def test_the_first_two_rule_days_a_week_after_the_release_at_19_in_the_zone(self):
         r = self.story_run("2027-01-15")  # a Friday
         self.youtube(r, scheduled=[{"video_id": "ffffffffff1", "format": "long", "publish_at": "2027-01-15T15:00:00Z"}])

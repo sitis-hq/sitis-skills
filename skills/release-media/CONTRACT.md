@@ -223,7 +223,14 @@ is `not verified`, or a question to the owner.
   full-length upload is recorded without asking only when it is the one public full-length video of the
   song in total; a second one, an upload a record names without a release, and a mix-length one go to
   the owner. The matcher drops the channel's noise words only beside the title (a bracket, a tag, a
-  segment after a separator): "Love Story" is asked for "Love". An upload whose status was not
+  segment after a separator): "Love Story" is asked for "Love". The release's subgenre (Task 2's
+  Subgenre row, else its `audio:<Spec id>:subgenre` record) is given to it to ignore, so the recipe's
+  own titles, `Artist – Song (format) SubGenre`, are the song's. Each upload's format, long or short, is
+  the matcher's: measured against the song's length (from 80 % of it, or over 180 s, it is long), never
+  YouTube's 180-second Short limit alone, under which a two-minute song's full video falls, and long
+  whenever a record of this release says so; a record's `short` stands only for an upload of unknown length. In "is it out" a
+  record's `long` wins over a scan's reading of the same video, and an upload of unknown length counts as
+  long but is not written as a record. An upload whose status was not
   read leaves the part unverified. Public uploads within 60 days of the release that did not match are
   kept (`nearby_unmatched`) for the owner's check before covers are offered on a release not out.
 - **The distributor.** From every page of My Music and the release's own page. My Music states no count

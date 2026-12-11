@@ -1235,6 +1235,47 @@ def task_one_title(data: dict[str, Any]) -> str | None:
     return None
 
 
+# Task 2's summary row holding the release's subgenre (design, "Task Artifacts", Task 2): the one Task 6
+# writes after the format in every video's title, `Artist – Song (format) SubGenre`.
+SUBGENRE_ROW = re.compile(r"^\|\s*Subgenre\s*\|\s*(.+?)\s*\|\s*$", re.M)
+
+
+def task_two_subgenre(data: dict[str, Any]) -> str | None:
+    """The Subgenre row of Task 2's latest passed summary, as `get-spec-context` returns it."""
+    for t in data.get("tasks") or []:
+        if isinstance(t, dict) and t.get("name") == AUDIO_STEP:
+            m = SUBGENRE_ROW.search(str(((t.get("artifacts") or {}).get("summary")) or ""))
+            if m:
+                return m.group(1)
+    return None
+
+
+_SPEC_CONTEXT: dict[str, dict[str, Any]] = {}
+
+
+def spec_context(ctx: RunContext) -> dict[str, Any]:
+    """This chat's `get-spec-context`, read once per command: the title and the subgenre come from one read."""
+    from release_media.proc import platform
+    ctx.need("chat_id")
+    if ctx.chat_id not in _SPEC_CONTEXT:
+        data = platform(["get-spec-context", "--chat-id", ctx.chat_id]) or {}
+        if data.get("spec_id") and data["spec_id"] != ctx.spec_id:
+            raise Refusal("RUN_CONTEXT_MISSING", f"this chat's instance is {data['spec_id']}, not {ctx.spec_id}")
+        _SPEC_CONTEXT[ctx.chat_id] = data
+    return _SPEC_CONTEXT[ctx.chat_id]
+
+
+def release_subgenre(ctx: RunContext) -> str | None:
+    """The subgenre the release's video titles end with: Task 2's Subgenre row, which Task 6 reads to build
+    them, else Task 2's own record of the choice (`audio:<Spec id>:subgenre`); None for a release older
+    than both, whose suffixed titles are then asked unless a record gives the video."""
+    found = task_two_subgenre(spec_context(ctx))
+    if found is None:
+        data = (memory.get(ctx, f"audio:{ctx.spec_id}:subgenre") or {}).get("data") or {}
+        found = data.get("subgenre") if isinstance(data.get("subgenre"), str) else None
+    return found if found and distrokid.tokens(found) else None
+
+
 def title_answer(ctx: RunContext, candidates: list[str]) -> str | None:
     """The title the owner pressed, if it is still one of the titles in disagreement."""
     got = scan_answers(ctx, None, "title").get("title")
@@ -1305,11 +1346,7 @@ def bound_title(ctx: RunContext, release: dict[str, Any] | None) -> tuple[str, d
     which is the song's (a press, remembered), and until then nothing is read: the owner may rename an
     instance in the list, and a name read as the title gave "absent" for a song that was out.
     """
-    from release_media.proc import platform
-    ctx.need("chat_id")
-    data = platform(["get-spec-context", "--chat-id", ctx.chat_id]) or {}
-    if data.get("spec_id") and data["spec_id"] != ctx.spec_id:
-        raise Refusal("RUN_CONTEXT_MISSING", f"this chat's instance is {data['spec_id']}, not {ctx.spec_id}")
+    data = spec_context(ctx)
     name = data.get("spec_name")
     candidate = None
     if ctx.step_title == TEXT_STEP:
@@ -1537,8 +1574,8 @@ def pending_items(ctx: RunContext, subject: str) -> dict[str, str]:
 
 
 def publish_argv(c: dict[str, Any], spec: str) -> list[str]:
-    fmt = {"full": "long", "short": "short"}.get(c["class"]) or ("long" if (c.get("duration_s") or 0) > 180 else "short")
-    return ["write", "publish", "--video-id", c["video_id"], "--published-at", c["published_at"], "--format", fmt,
+    return ["write", "publish", "--video-id", c["video_id"], "--published-at", c["published_at"],
+            "--format", c["format"],
             "--title", c.get("title") or c["video_id"], "--release", spec, "--source", SCAN_SOURCE_YOUTUBE,
             "--if-absent"]
 
@@ -1802,9 +1839,13 @@ def classify_youtube(match: dict[str, Any], videos: list[dict[str, Any]], answer
     """
     public, scheduled, private, unknown, pending = [], [], [], [], []
     for c in match.get("candidates") or []:
-        entry = {k: c.get(k) for k in ("video_id", "title", "published_at", "publish_at", "story", "duration_s")}
-        entry["format"] = {"full": "long", "short": "short"}.get(c.get("class")) or \
-            ("long" if (c.get("duration_s") or 0) > 180 else "short")
+        if c.get("format") not in ("long", "short"):
+            # The format is the matcher's: the release's own record, else the song's length. Guessing it
+            # here from YouTube's 180-second Short limit read a two-minute song's full video as a Short.
+            raise Refusal("MATCH_FAILED", f"youtube-records' match-uploads gave {c.get('video_id')} no format: "
+                          "the recipe's youtube-records is older than its release-media, pin both together")
+        entry = {k: c.get(k) for k in ("video_id", "title", "published_at", "publish_at", "story", "duration_s",
+                                       "format")}
         said = answers.get(c["video_id"], {}).get("action")
         if said == "not-song":
             continue
@@ -1822,13 +1863,18 @@ def classify_youtube(match: dict[str, Any], videos: list[dict[str, Any]], answer
         elif c.get("recorded") and not c.get("owned_by_unattributed"):
             public.append(entry)
         elif said == "is-song":
-            public.append({**entry, "_write": c})
+            # A length YouTube has not stated yet makes the format a guess: it counts as long for "is it out",
+            # and is not written, since a written record would make the guess permanent.
+            public.append({**entry, **({"_write": c} if c.get("duration_s") is not None else {})})
         else:
             pending.append(c)
     # A full video is written without asking only when it is the one public full video in total,
     # recorded ones included, and the owner has not said "None of these" to any: a second one (a lyric
     # video, a re-upload) is the owner's to place.
-    fulls = [c for c in match.get("candidates") or [] if c.get("class") == "full" and c.get("status") == "public"
+    # A recorded long video is the release's full video whatever its class (a subgenre after its title
+    # makes it `ask`), so beside it an unrecorded one is a second, the owner's to place.
+    fulls = [c for c in match.get("candidates") or [] if c.get("status") == "public"
+             and (c.get("class") == "full" or (c.get("recorded") and c.get("format") == "long"))
              and answers.get(c["video_id"], {}).get("action") != "not-song"]
     lone = [c for c in pending if c.get("class") == "full" and not c.get("owned_by_unattributed")]
     none_said = any(answers.get(c["video_id"], {}).get("action") == "none-of-these"
@@ -2053,9 +2099,11 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     recs = own + mix_recs
     records_file = scratch("match-records.json")
     records_file.write_text(json.dumps(recs, ensure_ascii=False), encoding="utf-8")
+    subgenre = release_subgenre(ctx)
     match = run_matcher(str(matcher), ["--title", title, "--audio-seconds", str(seconds), "--uploads-file",
                                        a.uploads_file, "--records-file", str(records_file), "--release", ctx.spec_id,
-                                       "--performer", config_value("MUSIC_PERFORMER_NAME")])
+                                       "--performer", config_value("MUSIC_PERFORMER_NAME"),
+                                       *(["--ignore", subgenre] if subgenre else [])])
     releases = [e["data"] for e in recs if e["key"].startswith("release:") and isinstance(e.get("data"), dict)]
     match = ask_same_title(match, same_title_releases(releases, ctx.spec_id, title))
     data, _ = scan_record(ctx)

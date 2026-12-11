@@ -34,9 +34,15 @@ OTHER_RUN = "77777777-7777-4777-8777-777777777777"
 
 
 def cand(vid: str, cls: str = "full", status: str = "public", *, recorded: str | None = None, story: bool = False,
-         seconds: float = 199, publish_at: str | None = None, title: str = "Night Bus") -> dict:
+         seconds: float = 199, publish_at: str | None = None, title: str = "Night Bus", fmt: str | None = None,
+         fmt_from: str | None = None) -> dict:
+    """A candidate as youtube-records' matcher gives it; its format is measured against the 200 s song
+    unless a test gives the one a record names."""
+    if fmt is None:
+        fmt, fmt_from = ("long" if seconds > 180 or seconds >= 160 else "short"), "length"
     return {"video_id": vid, "title": title, "duration_s": seconds, "class": cls, "status": status,
-            "published_at": EARLIER, "publish_at": publish_at, "story": story, "recorded": recorded}
+            "published_at": EARLIER, "publish_at": publish_at, "story": story, "recorded": recorded,
+            "format": fmt, "format_from": fmt_from or ("record" if recorded else "length")}
 
 
 class ScanRun(Run):
@@ -1364,6 +1370,165 @@ class EnsureRelease(ScanCase):
         self.assertEqual((code, out["action"]), (0, "update"))  # the state and album id are still recorded
         self.assertFalse(any(x.startswith("moves=") for x in out["argv"]))
         self.assertNotIn("date=2027-01-15", out["argv"])
+
+
+# The released songs the scan read as having no full video: a song of two to three minutes, its full
+# video a second or two longer and titled the way the recipe builds titles, `Artist – Song (format)
+# SubGenre` (song's seconds, video's seconds, subgenre).
+SHORT_SONGS = ((149.2, 150, "Melodic Emo-Trap"), (125.6, 126, "Melodic Trap"), (146.96, 148, "Melodic Trap"),
+               (165.0, 166, "Melodic Trap"), (155.0, 156, "Melodic Trap"), (160.96, 162, "Melodic Trap"),
+               (123.6, 124, "Club Trap"))
+
+
+class ShortSongs(ScanCase):
+    """A song under three minutes has a full video under YouTube's 180-second Short limit.
+
+    The scan took the format of every `ask` upload from that limit, and a subgenre after the title makes
+    an upload `ask`: a released song's recorded full video read as a Short, so the release read as having
+    no full video. "Distribute video to YouTube" then answered "upload" for a public song, and "Create
+    music story shorts" stopped at MAIN_VIDEO_MISSING. The format now comes from the matcher, which takes
+    it from the release's own record, else from the song's length; and the subgenre is given to it, so the
+    recipe's own titles are the song's.
+    """
+
+    def short_song(self, song: float, *, subgenre: str | None = None, task_two: bool = True) -> ScanRun:
+        r = self.begun()
+        r.put(f"asset:{SPEC}:audio-final-1", {**r.records()[f"asset:{SPEC}:audio-final-1"], "duration_s": song})
+        if subgenre:
+            r.save("spec.json", {"spec_id": SPEC, "spec_name": "Night Bus", "title": "Night Bus",
+                                 **({"subgenre": subgenre} if task_two else {})})
+        return r
+
+    def full(self, vid: str, seconds: float, sub: str, **kw) -> dict:
+        return cand(vid, kw.pop("cls", "ask"), seconds=seconds, title=f"{ARTIST} – Night Bus (Official Music Video) {sub}",
+                    recorded=kw.pop("recorded", f"publish:{vid}"), fmt=kw.pop("fmt", "long"), **kw)
+
+    def upload_answer(self, r: ScanRun) -> str:
+        code, out = r.cmr("exposure", "--fresh-for", "upload")
+        self.assertEqual(code, 0, out)
+        return out["upload"]
+
+    def test_each_released_short_songs_recorded_full_video_keeps_it_out(self):
+        for song, seconds, sub in SHORT_SONGS:
+            with self.subTest(sub=sub, seconds=seconds):
+                r = self.short_song(song)
+                r.put("publish:aaaaaaaaaa1", {"v": 1, "video_id": "aaaaaaaaaa1", "release": SPEC, "format": "long",
+                                              "title": "x", "source": "Create Music Release",
+                                              "published_at": EARLIER})
+                code, out = r.cmr("scan", "youtube", *r.youtube_files([self.full("aaaaaaaaaa1", seconds, sub)]))
+                self.assertEqual(code, 0, out)
+                part = r.records()[SCAN_KEY]["youtube"]
+                self.assertEqual([(v["video_id"], v["format"]) for v in part["public"]], [("aaaaaaaaaa1", "long")])
+                self.assertEqual(self.upload_answer(r), "full-out")
+
+    def test_a_new_short_release_once_public_stays_out(self):
+        # The release's own Task 6 recorded its full video; on the release day it turns public.
+        r = self.short_song(149.2, subgenre="Melodic Trap")
+        r.put("publish:nnnnnnnnnn1", {"v": 1, "video_id": "nnnnnnnnnn1", "release": SPEC, "format": "long",
+                                      "title": "x", "source": "Create Music Release", "published_at": EARLIER})
+        for status in ("scheduled", "public"):
+            with self.subTest(status=status):
+                c = self.full("nnnnnnnnnn1", 150, "Melodic Trap", status=status,
+                              publish_at="2027-01-15T15:00:00Z" if status == "scheduled" else None)
+                code, out = r.cmr("scan", "youtube", *r.youtube_files([c]))
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.upload_answer(r), "full-out")
+
+    def test_the_releases_subgenre_is_given_to_the_matcher(self):
+        cases = {"from Generate audio's Subgenre row": (dict(subgenre="Melodic Trap"), None, ["Melodic Trap"]),
+                 "from the subgenre record": (dict(subgenre="Club Trap", task_two=False), "Club Trap", ["Club Trap"]),
+                 "the row before the record": (dict(subgenre="Melodic Trap"), "Club Trap", ["Melodic Trap"]),
+                 "none known": ({}, None, [])}
+        for name, (kw, record, want) in cases.items():
+            with self.subTest(name):
+                r = self.short_song(149.2, **kw)
+                if record:
+                    r.put(f"audio:{SPEC}:subgenre", {"subgenre": record})
+                code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
+                self.assertEqual(code, 0, out)
+                argv = r.match_calls()[-1]["argv"]
+                self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--ignore"], want)
+
+    def test_what_reads_already_out_today_stays_so(self):
+        cases = {
+            "a recorded full video over three minutes, its title asked": [self.full("aaaaaaaaaa1", 239, "Trap Soul")],
+            "a recorded full video, its title the song's": [cand("aaaaaaaaaa1", recorded="publish:aaaaaaaaaa1")],
+            "the one public full video, unrecorded (written)": [cand("aaaaaaaaaa1")],
+            "a recorded full video scheduled": [cand("aaaaaaaaaa1", status="scheduled", recorded="publish:aaaaaaaaaa1",
+                                                     publish_at="2027-01-15T15:00:00Z")],
+            "an older per-format row's full video": [cand("aaaaaaaaaa1", "ask", seconds=199,
+                                                          recorded=f"youtube:{SPEC}:full-16x9", fmt="long")],
+            "a full video and its Shorts": [cand("aaaaaaaaaa1", recorded="publish:aaaaaaaaaa1"),
+                                            cand("aaaaaaaaaa2", "short", seconds=60, recorded="publish:aaaaaaaaaa2")],
+        }
+        for name, cands in cases.items():
+            with self.subTest(name):
+                r = self.begun()
+                code, out = r.cmr("scan", "youtube", *r.youtube_files(cands))
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.upload_answer(r), "full-out")
+
+    def test_an_older_per_format_rows_full_video_of_a_short_song_is_out(self):
+        r = self.short_song(149.2)
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([
+            self.full("aaaaaaaaaa1", 150, "Melodic Trap", recorded=f"youtube:{SPEC}:full-16x9")]))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.upload_answer(r), "full-out")
+
+    def test_shorts_alone_still_leave_the_full_video_to_upload(self):
+        r = self.short_song(149.2)
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([
+            cand("aaaaaaaaaa1", "ask", seconds=60, recorded="publish:aaaaaaaaaa1", fmt="short",
+                 title=f"{ARTIST} – Night Bus (Visualizer) Melodic Trap"),
+            cand("aaaaaaaaaa2", "short", seconds=30, recorded="publish:aaaaaaaaaa2", fmt="short")]))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.upload_answer(r), "upload")
+
+    def test_a_second_full_video_beside_a_recorded_short_songs_one_is_asked_never_written(self):
+        # The recorded one counts as the release's public full video whatever its class, so a re-upload
+        # of the song is the owner's to place.
+        r = self.short_song(149.2)
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([
+            self.full("aaaaaaaaaa1", 150, "Melodic Trap"), cand("aaaaaaaaaa2", seconds=150, fmt="long")]))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["publish_writes"], [])
+        self.assertEqual(r.records()[SCAN_KEY]["youtube"]["questions"]["open"], ["aaaaaaaaaa2"])
+
+    def test_a_video_the_owner_names_as_the_song_is_written_in_the_matchers_format(self):
+        r = self.short_song(149.2)
+        files = r.youtube_files([self.full("aaaaaaaaaa1", 150, "Melodic Trap", recorded=None, fmt_from="length")])
+        _, asked = r.cmr("scan", "youtube", *files)
+        r.replies(next(c["label"] for c in asked["choices"] if c["action"] == "is-song"))
+        code, out = r.cmr("scan", "youtube", *files, "--answers", asked["offer"])
+        self.assertEqual(code, 0, out)
+        argv = out["publish_writes"][0]
+        self.assertEqual(argv[argv.index("--format") + 1], "long")
+        self.assertEqual(self.upload_answer(r), "full-out")
+
+    def test_a_video_of_unknown_length_the_owner_names_is_out_but_not_written(self):
+        # Its format is a guess until YouTube states its length: counted long for "is it out", never
+        # written as a record, which would make the guess permanent.
+        r = self.short_song(149.2)
+        files = r.youtube_files([cand("aaaaaaaaaa1", "ask", seconds=None, fmt="long", fmt_from="length")])
+        _, asked = r.cmr("scan", "youtube", *files)
+        r.replies(next(c["label"] for c in asked["choices"] if c["action"] == "is-song"))
+        code, out = r.cmr("scan", "youtube", *files, "--answers", asked["offer"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["publish_writes"], [])
+        self.assertEqual([v["video_id"] for v in r.records()[SCAN_KEY]["youtube"]["public"]], ["aaaaaaaaaa1"])
+
+    def test_the_spec_context_is_read_once_per_scan(self):
+        r = self.short_song(149.2, subgenre="Melodic Trap")
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(r.load_lines("spec-context-calls.jsonl")), 1)
+
+    def test_a_matcher_that_gives_no_format_is_refused(self):
+        r = self.begun()
+        c = cand("aaaaaaaaaa1", "ask", seconds=150)
+        del c["format"]
+        code, out = r.cmr("scan", "youtube", *r.youtube_files([c]))
+        self.assertEqual((code, out["code"]), (2, "MATCH_FAILED"), out)
 
 
 if __name__ == "__main__":

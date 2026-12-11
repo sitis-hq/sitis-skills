@@ -40,7 +40,9 @@ records/:      publish.json release.json mix.json claim-upload.json youtube.json
                whole memory, `--limit 500` without a prefix); --mix-stated is the count the briefing's
                "Reads from other processes" line gives for it
 releases.json: [{"spec", "instance_name", "task_one_title" (Task 1's Title row, or null), "audio_seconds",
-                 "release": <release record or null>}]; the uploads "nearby" a release centre on its
+                 "subgenre" (Task 2's Subgenre row, else its `audio:<Spec id>:subgenre` record, else null; the
+                 words the real scan gives the matcher to ignore), "release": <release record or null>}];
+                 the uploads "nearby" a release centre on its
                  record's date, else its `held_at`, else --today (no field the agent fills)
 oracle.json:   {"<Spec id>": {"full_video": <id>, "distrokid_date": "YYYY-MM-DD", "albumuuid": <id>}}  (optional)
 """
@@ -116,6 +118,8 @@ def box_facts(records: list[dict]) -> dict:
             old_distrokid[parts[2]] = {"release_saturday": data.get("release_saturday"), "status": data.get("status")}
         elif kind == "publish" and data.get("release") and data.get("video_id"):
             facts.setdefault(data["release"], {}).setdefault("recorded_videos", []).append(data["video_id"])
+            if data.get("format") == "long":
+                facts[data["release"]].setdefault("recorded_full", []).append(data["video_id"])
         elif kind == "youtube" and len(parts) == 3 and (data.get("videoId") or data.get("video_id")):
             # Older runs' upload state per format, scheduled ones included (`youtube:<Spec id>:<format>`).
             # A row that names no video (`youtube:<Spec id>:state`, the release's stage and dates) is no
@@ -225,7 +229,8 @@ def main() -> int:
         if yt_ok:
             match = run([sys.executable, a.records_py, "match-uploads", "--title", title, "--audio-seconds",
                          str(r["audio_seconds"]), "--release", spec, "--uploads-file", a.uploads,
-                         "--records-file", str(records_file), "--performer", a.artist])
+                         "--records-file", str(records_file), "--performer", a.artist,
+                         *(["--ignore", r["subgenre"]] if r.get("subgenre") else [])])
             if match.get("ok") is False:
                 row["youtube"] = {"error": match.get("code"), "detail": match.get("error")}
             else:
@@ -236,7 +241,12 @@ def main() -> int:
                 # the same records agree (the fourth pass drifted on an agent-filled approval date).
                 anchor_s = (release or {}).get("date") or (release or {}).get("held_at") or today
                 anchor = datetime.fromisoformat(anchor_s[:10]).replace(tzinfo=timezone.utc)
-                got = cmr.classify_youtube(match, uploads.get("videos") or [], {}, anchor, spec)
+                try:
+                    got = cmr.classify_youtube(match, uploads.get("videos") or [], {}, anchor, spec)
+                except Refusal as err:
+                    got = None
+                    row["youtube"] = {"error": err.code, "detail": str(err)}
+            if match.get("ok") is not False and got is not None:
                 # As the real scan: a video this release's records name that YouTube no longer has on the
                 # channel is the owner's question about this release, which stays not verified.
                 gone = [v for v in lost if spec in by_video.get(v, set())]
@@ -254,6 +264,7 @@ def main() -> int:
                                       if c.get(k)}} for c in got["questions"]],
                     "would_write": got["writes"],
                     "nearby_unmatched": [v["video_id"] for v in got["nearby_unmatched"]],
+                    "formats": {v["video_id"]: v.get("format") for v in got["public"] + got["scheduled"]},
                     "excluded": [e["video_id"] for e in match.get("excluded") or []]}
                 if got["questions"]:
                     # The owner presses "None of these" on exactly the listed uploads: what is still out?
@@ -340,6 +351,14 @@ def main() -> int:
             if yt and "error" not in yt and vid not in yt["public"] + yt["scheduled"] + yt["private"]:
                 diffs.append({"spec": spec, "what": "a recorded video is not this release's in the scan",
                               "box": vid, "scan": yt})
+        # The scan's own reading of a video the records give the release as its full video. The check above
+        # sees only whose a video is, and "is it out" takes the record's format over the scan's, so the
+        # go-live dry scan listed six released songs as "upload" with no diff: the scan read their recorded
+        # full videos, two to three minutes long, as Shorts.
+        for vid in f.get("recorded_full") or []:
+            if (yt.get("formats") or {}).get(vid) == "short":
+                diffs.append({"spec": spec, "what": "the scan reads a recorded full video as a Short", "box": vid,
+                              "scan": yt["formats"][vid]})
         for old in f.get("old_uploads") or []:
             ids = (yt.get("public") or []) + (yt.get("scheduled") or [])
             if yt and "error" not in yt and ((old["video_id"] and old["video_id"] not in ids) or not ids):

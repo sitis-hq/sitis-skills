@@ -76,6 +76,39 @@ class Upload(unittest.TestCase):
                                                "publish_at": "2027-01-15T15:00:00Z"}]}):
             self.assertEqual(ex(yt, DK_ABSENT, fresh_for="upload")["upload"], "full-out")
 
+    # A scan written before the format came from the records (CMR 237) holds a short song's recorded full
+    # video as a Short; the release's own record says it published it as the full video, and that wins over
+    # the channel's reading of the same video, until a scan is made again.
+    def test_a_records_format_wins_over_the_channels_reading_of_the_same_video(self):
+        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "short", "published_at": EARLIER}]}
+        pub = {"video_id": "aaaaaaaaaa1", "format": "long", "release": SPEC, "published_at": EARLIER}
+        got = ex(yt, DK_ABSENT, [pub], fresh_for="upload")
+        self.assertEqual((got["upload"], got["public"][0]["format"]), ("full-out", "long"))
+
+    def test_a_record_without_a_format_leaves_the_channels(self):
+        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "short", "published_at": EARLIER}]}
+        pub = {"video_id": "aaaaaaaaaa1", "release": SPEC}
+        self.assertEqual(ex(yt, DK_ABSENT, [pub], fresh_for="upload")["upload"], "upload")
+
+    def test_a_recorded_short_stays_a_short(self):
+        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "short", "published_at": EARLIER}]}
+        pub = {"video_id": "aaaaaaaaaa1", "format": "short", "release": SPEC}
+        self.assertEqual(ex(yt, DK_ABSENT, [pub], fresh_for="upload")["upload"], "upload")
+
+    def test_a_short_record_never_hides_a_full_video_the_scan_read_as_long(self):
+        # The older scan wrote `short` for an owner's "is the song" on a short song's full video: a record
+        # only ever makes a video long.
+        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "long", "published_at": EARLIER}]}
+        pub = {"video_id": "aaaaaaaaaa1", "format": "short", "release": SPEC}
+        self.assertEqual(ex(yt, DK_ABSENT, [pub], fresh_for="upload")["upload"], "full-out")
+
+    def test_a_scheduled_full_video_the_channel_read_as_a_short_is_the_records(self):
+        yt = {**YT_EMPTY, "scheduled": [{"video_id": "aaaaaaaaaa1", "format": "short",
+                                         "publish_at": "2027-01-15T15:00:00Z"}]}
+        pub = {"video_id": "aaaaaaaaaa1", "format": "long", "release": SPEC}
+        self.assertEqual(ex(yt, DK_ABSENT, [pub], fresh_for="upload")["upload"], "full-out")
+
+
 class BoundTitle(unittest.TestCase):
     """With the title bound (review 3, H5, M6), a part read under another title is not verified, with or
     without a release record, the channel's part as the distributor's."""
