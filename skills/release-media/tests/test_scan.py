@@ -2,9 +2,9 @@
 
 Why these tests. A release made before the records was public on the channel and released through the
 distributor with no record of either, and two readings in a row concluded "not out" from the missing
-records. The scan reads the platforms and records what they say; whatever it cannot decide (several
-full videos, an unknown Short, two distributor entries) goes to the owner, and only a press found in
-the chat answers it. One scanner runs per release, and each part is written on the version it read.
+records. The scan reads the platforms and records what they say: on the channel a match only counts as
+out (what is the release's is the owner's links answer, test_links.py), and on the distributor whatever it
+cannot decide (two entries, another artist) goes to the owner, and only a press found in the chat answers it. One scanner runs per release, and each part is written on the version it read.
 The release date is the distributor's: it overwrites a held or committed date and the old one goes to
 `moves`; no date is proposed while the distributor is unread.
 """
@@ -333,17 +333,6 @@ class Claim(ScanCase):
         self.assertEqual(code, 0, out)
         self.assertEqual((out["parts_missing"], out["awaiting_answers"]), ([], {"youtube": "ab12"}), out)
 
-    def test_a_question_that_could_not_be_sent_leaves_the_older_one_open(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2")])
-        _, first = r.cmr("scan", "youtube", *files)
-        r.save("send-fails.json", 1)
-        # An upload new since is asked (the ones the open question lists wait for its press).
-        code, _ = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2"),
-                                                             cand("aaaaaaaaaa3")]))
-        self.assertNotEqual(code, 0)
-        self.assertNotIn("superseded_at", r.records()[f"offer:{SPEC}:{first['offer']}"])
-
     def test_exposure_reads_no_publish_record(self):
         # The publications are what went out (ADR-689): 500 old `publish:` rows are not read at all.
         r = self.scan_run()
@@ -561,62 +550,32 @@ class YouTube(ScanCase):
         code, out = r.cmr("scan", "youtube", *files)
         self.assertEqual((code, out["code"]), (2, "USAGE"), out)
 
-    def test_a_song_sharing_its_title_with_another_release_has_every_video_asked(self):
+    def test_a_song_sharing_its_title_with_another_release_reads_every_unheld_video_as_a_lookalike(self):
         r = self.begun()
         r.put(f"release:{OTHER_SPEC}", {"v": 1, "spec": OTHER_SPEC, "date": "2025-05-02", "time": "10:00",
                                         "title": "Night Bus", "pitch_ok": False, "status": "committed",
                                         "held_at": "2025-04-01T00:00:00Z", "source": "Create Music Release"})
         code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
         self.assertEqual(code, 0, out)
-        self.assertEqual(out["publication_records"], [])
-        self.assertEqual(r.records()[SCAN_KEY]["youtube"]["questions"]["open"], ["aaaaaaaaaa1"])
-
-    def test_exactly_one_public_full_video_is_out_at_once_and_recorded_on_the_owners_one_press(self):
-        # Create Music Release's Requirement 16.4: the one public full-length video the queue does not hold is
-        # put to the owner with one button; until he presses it, it counts as out and nothing is recorded.
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1")])
-        code, out = r.cmr("scan", "youtube", *files)
-        self.assertEqual(code, 0, out)
         part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["verified"], [p["video_id"] for p in part["public"]]), (True, ["aaaaaaaaaa1"]))
-        self.assertEqual((out["publication_records"], part["confirm"]["open"]), ([], ["aaaaaaaaaa1"]))
-        self.assertEqual([(c["action"], c["subject"]) for c in out["choices"]], [("is-song", "aaaaaaaaaa1")])
-        self.assertEqual(r.cmr("exposure", "--fresh-for", "upload")[1]["upload"], "full-out")
-        r.replies(out["choices"][0]["label"])
-        code, out = r.cmr("scan", "youtube", *files, "--answers", out["offer"])
-        self.assertEqual(code, 0, out)
-        [argv] = out["publication_records"]
-        flags = dict(zip(argv[0::2], argv[1::2]))
-        self.assertEqual((flags["--platform-id"], flags["--format"], flags["--role"], flags["--set-key"]),
-                         ("aaaaaaaaaa1", "long", "full-16x9", f"release:{SPEC}"))
-        self.assertNotIn("confirm", r.records()[SCAN_KEY]["youtube"])
+        self.assertEqual((part["public"], [c["video_id"] for c in part["lookalikes"]]), ([], ["aaaaaaaaaa1"]))
+        self.assertEqual(r.messages(), [])
 
     def test_a_run_nobody_started_by_hand_asks_nothing_and_records_nothing(self):
         r = self.begun(who="schedule")
         code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
         self.assertEqual(code, 0, out)
-        self.assertEqual((out["publication_records"], "offer" in out, r.messages()), ([], False, []))
-        self.assertEqual(r.records()[SCAN_KEY]["youtube"]["confirm"]["open"], ["aaaaaaaaaa1"])
+        self.assertEqual(("publication_records" in out, out["links"], r.messages()), (False, None, []))
+        self.assertEqual([p["video_id"] for p in r.records()[SCAN_KEY]["youtube"]["public"]], ["aaaaaaaaaa1"])
 
-    def test_a_shape_like_an_old_release_puts_its_one_full_video_to_the_owner(self):
-        # An unheld full video and two Shorts the set already holds: three public videos, one confirmation.
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([
-            cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2", "short", seconds=40, held="short-9x16"),
-            cand("aaaaaaaaaa3", "short", seconds=50, held="preview-9x16")]))
-        self.assertEqual(code, 0, out)
-        self.assertEqual([c["subject"] for c in out["choices"]], ["aaaaaaaaaa1"])
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["verified"], len(part["public"])), (True, 3))
-
-    def test_a_second_public_full_video_beside_a_recorded_one_is_asked_never_written(self):
+    def test_a_second_public_full_video_beside_a_recorded_one_counts_as_out_and_is_never_written(self):
         r = self.begun()
         code, out = r.cmr("scan", "youtube", *r.youtube_files([
             cand("aaaaaaaaaa1", held="full-16x9"), cand("aaaaaaaaaa2")]))
         self.assertEqual(code, 0, out)
-        self.assertEqual(out["publication_records"], [])
-        self.assertEqual(r.records()[SCAN_KEY]["youtube"]["questions"]["open"], ["aaaaaaaaaa2"])
+        part = r.records()[SCAN_KEY]["youtube"]
+        self.assertEqual(([p["video_id"] for p in part["public"]], "questions" in part),
+                         (["aaaaaaaaaa1", "aaaaaaaaaa2"], False))
 
     def test_an_upload_of_unknown_status_leaves_the_channel_not_verified(self):
         r = self.begun()
@@ -637,14 +596,14 @@ class YouTube(ScanCase):
         part = r.records()[SCAN_KEY]["youtube"]
         self.assertEqual([u["video_id"] for u in part["nearby_unmatched"]], ["eeeeeeeeee1"])
 
-    def test_a_scheduled_video_is_recorded_scheduled_never_published(self):
-        r = self.begun()
+    def test_a_scheduled_video_is_read_scheduled_never_published(self):
+        r = self.begun(who="schedule")
         code, out = r.cmr("scan", "youtube", *r.youtube_files([
             cand("aaaaaaaaaa1", status="scheduled", publish_at="2027-01-15T15:00:00Z")]))
         self.assertEqual(code, 0, out)
         part = r.records()[SCAN_KEY]["youtube"]
         self.assertEqual((part["public"], [s["video_id"] for s in part["scheduled"]]), ([], ["aaaaaaaaaa1"]))
-        self.assertEqual(out["publication_records"], [])
+        self.assertNotIn("publication_records", out)
 
     def test_a_private_or_unlisted_video_without_a_schedule_is_reported_only(self):
         r = self.begun()
@@ -654,93 +613,19 @@ class YouTube(ScanCase):
         part = r.records()[SCAN_KEY]["youtube"]
         self.assertEqual((part["verified"], part["public"], len(part["private"])), (True, [], 2))
 
-    def test_several_full_videos_or_an_unknown_short_go_to_the_owner(self):
+    def test_several_full_videos_and_a_short_count_as_out_and_none_is_asked_about(self):
+        # A match only counts as out: which of them is the release's is the owner's links answer, never a
+        # button per video (Dante Ray's dry scan: 63 videos, 3 the matcher could place).
         r = self.begun()
         code, out = r.cmr("scan", "youtube", *r.youtube_files([
             cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2"), cand("aaaaaaaaaa3", "short", seconds=40)]))
         self.assertEqual(code, 0, out)
         part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["verified"], sorted(part["questions"]["open"])),
-                         (False, ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3"]))
-        labels = [b["label"] for b in r.messages()[-1]["buttons"]]
-        self.assertTrue(any("None of these" in x for x in labels))
-        self.assertTrue(all(x.endswith(" · " + out["offer"]) for x in labels))
-        self.assertEqual(out["publication_records"], [])
+        self.assertEqual((part["verified"], len(part["public"]), "questions" in part), (True, 3, False))
+        self.assertEqual([b["label"] for b in r.messages()[-1]["buttons"]],
+                         [out["links"]["choices"][0]["label"]])
+        self.assertNotIn("publication_records", out)
 
-    def test_none_of_these_settles_only_the_uploads_the_question_listed(self):
-        # A scheduled full video and an upload of unread status were never in the question: the owner's
-        # "None of these" says nothing of them, and nothing of an upload the next list adds.
-        r = self.begun()
-        listed = [cand("aaaaaaaaaa1", "ask")]
-        others = [cand("ssssssssss1", status="scheduled", publish_at="2027-01-15T15:00:00Z"),
-                  cand("uuuuuuuuuu1", status="unknown"), cand("pppppppppp1", status="private")]
-        _, asked = r.cmr("scan", "youtube", *r.youtube_files(listed + others))
-        self.assertEqual([c["subject"] for c in asked["choices"] if c["subject"] != "*"], ["aaaaaaaaaa1"] * 2)
-        r.replies(next(c["label"] for c in asked["choices"] if c["action"] == "none-of-these"))
-        new = cand("nnnnnnnnnn1", "ask")
-        code, out = r.cmr("scan", "youtube", *r.youtube_files(listed + others + [new]), "--answers", asked["offer"])
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual([s["video_id"] for s in part["scheduled"]], ["ssssssssss1"])
-        self.assertEqual([u["video_id"] for u in part["unknown"]], ["uuuuuuuuuu1"])
-        self.assertEqual([u["video_id"] for u in part["private"]], ["pppppppppp1"])
-        self.assertEqual((part["verified"], part["questions"]["open"]), (False, ["nnnnnnnnnn1"]))
-        self.assertNotEqual(part["questions"]["offer"], asked["offer"])  # the new upload is asked anew
-
-    def test_the_owners_presses_found_in_the_chat_settle_the_questions(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2")])
-        _, asked = r.cmr("scan", "youtube", *files)
-        labels = {(c["subject"], c["action"]): c["label"] for c in asked["choices"]}
-        r.replies(labels[("aaaaaaaaaa2", "is-song")], "the other one is a lyric video",
-                  labels[("aaaaaaaaaa1", "not-song")])
-        code, out = r.cmr("scan", "youtube", *files, "--answers", asked["offer"])
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["verified"], [p["video_id"] for p in part["public"]]), (True, ["aaaaaaaaaa2"]))
-        self.assertEqual([a[a.index("--platform-id") + 1] for a in out["publication_records"]], ["aaaaaaaaaa2"])
-
-    def test_none_of_these_counts_only_when_the_chat_holds_it(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2")])
-        _, asked = r.cmr("scan", "youtube", *files)
-        none = next(c["label"] for c in asked["choices"] if c["action"] == "none-of-these")
-        # Written in memory but never pressed: not an answer.
-        recs = r.load("records.json", {})
-        recs[f"offer:{SPEC}:{asked['offer']}"]["data"]["answers"] = {"*": {"label": none, "action": "none-of-these"}}
-        r.save("records.json", recs)
-        code, out = r.cmr("scan", "youtube", *files, "--answers", asked["offer"])
-        self.assertEqual(code, 0, out)
-        self.assertFalse(r.records()[SCAN_KEY]["youtube"]["verified"])
-        r.replies(none)
-        code, out = r.cmr("scan", "youtube", *files, "--answers", asked["offer"])
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["verified"], part["public"]), (True, []))
-
-    def test_a_newer_question_supersedes_the_older_one_and_its_presses(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2")])
-        _, first = r.cmr("scan", "youtube", *files)
-        files = r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2"), cand("aaaaaaaaaa3")])
-        _, second = r.cmr("scan", "youtube", *files)  # an upload new since: a newer question
-        self.assertNotEqual(first["offer"], second["offer"])
-        # The newer question lists everything still open, not only the new upload: the superseded one's
-        # uploads are asked in it again, or the next scan would ask them anew and supersede it (review 5, R5-1).
-        self.assertEqual(sorted({c["subject"] for c in second["choices"]} - {"*"}),
-                         ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3"])
-        sent = len(r.messages())
-        self.assertNotIn("offer", r.cmr("scan", "youtube", *files)[1])  # nothing new: nothing asked
-        self.assertEqual(len(r.messages()), sent)
-        none_first = next(c["label"] for c in first["choices"] if c["action"] == "none-of-these")
-        r.replies(none_first)
-        code, out = r.cmr("scan", "youtube", *files, "--answers", first["offer"])
-        self.assertEqual((code, out["code"]), (2, "OFFER_SUPERSEDED"), out)
-        code, out = r.cmr("scan", "youtube", *files, "--answers", second["offer"])
-        self.assertEqual(code, 0, out)
-        self.assertFalse(r.records()[SCAN_KEY]["youtube"]["verified"])  # the older press settles nothing
-
-    # The owner's answers are remembered: a later scan, another step's or a run its dependency started,
-    # reads every press made on the subject's questions, without being handed an offer (review 3, H2).
     def answered_once(self) -> ScanRun:
         r = self.begun()
         files = r.youtube_files([cand("aaaaaaaaaa1", "ask"), cand("aaaaaaaaaa2", "ask")])
@@ -751,48 +636,6 @@ class YouTube(ScanCase):
         self.assertEqual(r.cmr("scan", "end")[0], 0)
         return r
 
-    def test_an_answered_upload_is_not_asked_again_by_a_later_scan(self):
-        r = self.answered_once()
-        sent = len(r.messages())
-        self.assertEqual(r.cmr("scan", "begin")[1]["scan"], "claimed")
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1", "ask"), cand("aaaaaaaaaa2", "ask")]))
-        self.assertEqual(code, 0, out)
-        self.assertTrue(r.records()[SCAN_KEY]["youtube"]["verified"], out)
-        self.assertEqual(len(r.messages()), sent)
-
-    def test_a_run_its_dependency_started_reads_the_earlier_answers_and_is_verified(self):
-        r = self.answered_once()
-        task = r.dir / "current-task.md"
-        task.write_text(task.read_text().replace("Started by: a person", "Started by: a schedule"))
-        r.cmr("scan", "begin")
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1", "ask"), cand("aaaaaaaaaa2", "ask")]))
-        self.assertEqual(code, 0, out)
-        self.assertTrue(r.records()[SCAN_KEY]["youtube"]["verified"], out)
-        self.assertTrue(r.cmr("exposure")[1]["verified"]["youtube"])
-
-    def test_an_upload_new_since_the_answers_is_still_asked(self):
-        r = self.answered_once()
-        r.cmr("scan", "begin")
-        code, out = r.cmr("scan", "youtube", *r.youtube_files(
-            [cand("aaaaaaaaaa1", "ask"), cand("aaaaaaaaaa2", "ask"), cand("nnnnnnnnnn1", "ask")]))
-        self.assertEqual(code, 0, out)
-        self.assertEqual([c["subject"] for c in out["choices"] if c["subject"] != "*"], ["nnnnnnnnnn1"] * 2)
-
-    # "None of these" answers every upload its question listed, a scheduled one too (review 3, M1).
-    def test_none_of_these_settles_a_listed_scheduled_upload(self):
-        r = self.begun()
-        files = r.youtube_files([cand("ssssssssss1", "ask", "scheduled", publish_at="2027-01-15T15:00:00Z"),
-                                 cand("aaaaaaaaaa1", "ask")])
-        _, asked = r.cmr("scan", "youtube", *files)
-        self.assertEqual(sorted({c["subject"] for c in asked["choices"]} - {"*"}), ["aaaaaaaaaa1", "ssssssssss1"])
-        r.replies(next(c["label"] for c in asked["choices"] if c["action"] == "none-of-these"))
-        code, out = r.cmr("scan", "youtube", *files, "--answers", asked["offer"])
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["verified"], part["scheduled"], part["public"]), (True, [], []))
-
-    # A scanner whose claim was taken over while it read (a lapsed lease) asks the owner nothing: its question
-    # would supersede the new scanner's (review 4, L1).
     def taken_over_mid_read(self, r: ScanRun) -> None:
         rec = r.records()[SCAN_KEY]
         r.save("hooks.json", {"get-spec-context": {SCAN_KEY: {
@@ -816,49 +659,23 @@ class YouTube(ScanCase):
 
     # Without --answers too, an upload the open question lists is not asked again: that would supersede
     # the question the owner may be pressing (review 4, L2).
-    def test_a_pending_upload_is_not_asked_again_without_answers(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1", "ask")])
-        _, asked = r.cmr("scan", "youtube", *files)
-        sent = len(r.messages())
-        code, out = r.cmr("scan", "youtube", *files)
-        self.assertEqual(code, 0, out)
-        self.assertEqual(len(r.messages()), sent)
-        self.assertEqual(r.records()[SCAN_KEY]["youtube"]["questions"]["offer"], asked["offer"])
-
-    # An offer is recorded only once its message was sent: an unsent question never shadows the sent one (M2).
-    def test_a_question_whose_message_failed_is_not_recorded_and_the_sent_one_still_counts(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1", "ask"), cand("aaaaaaaaaa2", "ask")])
-        _, first = r.cmr("scan", "youtube", *files)
-        r.save("send-fails.json", 1)
-        more = r.youtube_files([cand("aaaaaaaaaa1", "ask"), cand("aaaaaaaaaa2", "ask"), cand("aaaaaaaaaa3", "ask")])
-        self.assertNotEqual(r.cmr("scan", "youtube", *more)[0], 0)
-        self.assertEqual([k for k in r.records() if k.startswith("offer:")], [f"offer:{SPEC}:{first['offer']}"])
-        r.replies(next(c["label"] for c in first["choices"] if c["action"] == "none-of-these"))
-        r.cmr("scan", "begin")
-        files = r.youtube_files([cand("aaaaaaaaaa1", "ask"), cand("aaaaaaaaaa2", "ask")])  # the channel as first read
-        code, out = r.cmr("scan", "youtube", *files, "--answers", first["offer"])
-        self.assertEqual(code, 0, out)
-        self.assertTrue(r.records()[SCAN_KEY]["youtube"]["verified"])
-
     def test_a_scheduled_run_asks_nothing(self):
         r = self.scan_run(who="schedule")
         self.assertEqual(r.cmr("scan", "begin")[0], 0)
         code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2")]))
         self.assertEqual(code, 0, out)
-        self.assertEqual(r.messages(), [])
-        self.assertFalse(r.records()[SCAN_KEY]["youtube"]["verified"])
+        self.assertEqual((r.messages(), out["links"]), ([], None))
+        self.assertEqual(len(r.records()[SCAN_KEY]["youtube"]["public"]), 2)
 
     def test_a_dry_run_reads_and_writes_nothing(self):
         r = self.scan_run()
         code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2")]),
                           "--dry-run")
         self.assertEqual(code, 0, out)
-        self.assertEqual((out["dry_run"], out["youtube"]["verified"]), (True, False))
+        self.assertEqual((out["dry_run"], [p["video_id"] for p in out["youtube"]["public"]]),
+                         (True, ["aaaaaaaaaa1", "aaaaaaaaaa2"]))
         self.assertNotIn(SCAN_KEY, r.records())
         self.assertEqual(r.messages(), [])
-
 
 class DistroKid(ScanCase):
     def test_a_signed_out_read_is_not_verified_and_asks_for_the_session_again(self):
@@ -1511,38 +1328,14 @@ class ShortSongs(ScanCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.upload_answer(r), "upload")
 
-    def test_a_second_full_video_beside_a_recorded_short_songs_one_is_asked_never_written(self):
-        # The recorded one counts as the release's public full video whatever its class, so a re-upload
-        # of the song is the owner's to place.
+    def test_a_second_full_video_beside_a_recorded_short_songs_one_counts_as_out_and_is_never_written(self):
         r = self.short_song(149.2)
         code, out = r.cmr("scan", "youtube", *r.youtube_files([
             self.full("aaaaaaaaaa1", 150, "Melodic Trap"), cand("aaaaaaaaaa2", seconds=150, fmt="long")]))
         self.assertEqual(code, 0, out)
-        self.assertEqual(out["publication_records"], [])
-        self.assertEqual(r.records()[SCAN_KEY]["youtube"]["questions"]["open"], ["aaaaaaaaaa2"])
-
-    def test_a_video_the_owner_names_as_the_song_is_written_in_the_matchers_format(self):
-        r = self.short_song(149.2)
-        files = r.youtube_files([self.full("aaaaaaaaaa1", 150, "Melodic Trap", held=None, fmt_from="length")])
-        _, asked = r.cmr("scan", "youtube", *files)
-        r.replies(next(c["label"] for c in asked["choices"] if c["action"] == "is-song"))
-        code, out = r.cmr("scan", "youtube", *files, "--answers", asked["offer"])
-        self.assertEqual(code, 0, out)
-        argv = out["publication_records"][0]
-        self.assertEqual(argv[argv.index("--format") + 1], "long")
-        self.assertEqual(self.upload_answer(r), "full-out")
-
-    def test_a_video_of_unknown_length_the_owner_names_is_out_but_not_written(self):
-        # Its format is a guess until YouTube states its length: counted long for "is it out", never
-        # written as a record, which would make the guess permanent.
-        r = self.short_song(149.2)
-        files = r.youtube_files([cand("aaaaaaaaaa1", "ask", seconds=None, fmt="long", fmt_from="length")])
-        _, asked = r.cmr("scan", "youtube", *files)
-        r.replies(next(c["label"] for c in asked["choices"] if c["action"] == "is-song"))
-        code, out = r.cmr("scan", "youtube", *files, "--answers", asked["offer"])
-        self.assertEqual(code, 0, out)
-        self.assertEqual(out["publication_records"], [])
-        self.assertEqual([v["video_id"] for v in r.records()[SCAN_KEY]["youtube"]["public"]], ["aaaaaaaaaa1"])
+        part = r.records()[SCAN_KEY]["youtube"]
+        self.assertEqual(([p["video_id"] for p in part["public"]], "questions" in part),
+                         (["aaaaaaaaaa1", "aaaaaaaaaa2"], False))
 
     def test_the_spec_context_is_read_once_per_scan(self):
         r = self.short_song(149.2, subgenre="Melodic Trap")
@@ -1563,12 +1356,9 @@ class Publications(ScanCase):
 
     No run writes a `publish:<videoId>` record any more, so the matcher is given the run's unfiltered
     `list-publications` answer: a video an item of this release's set names is this release's own whatever
-    its title says, one another set the run reaches holds (the Mix's, a refresh's) is excluded, and what the
-    owner says is this release's and the queue does not hold is handed back as `record-publication` calls.
+    its title says, and one another set the run reaches holds (the Mix's, a refresh's) is excluded. What the
+    owner links is recorded by `scan links` (test_links.py), never from a match.
     """
-
-    def flags(self, argv: list[str]) -> dict:
-        return dict(zip(argv[0::2], argv[1::2]))
 
     def test_the_matcher_is_given_the_publications_and_the_video_this_set_names_is_its_own(self):
         r = self.begun()
@@ -1581,8 +1371,7 @@ class Publications(ScanCase):
         part = r.records()[SCAN_KEY]["youtube"]
         self.assertEqual(([p["video_id"] for p in part["public"]], part["verified"]), (["aaaaaaaaaa1"], True))
         self.assertNotIn("questions", part)
-        self.assertEqual(out["publication_records"], [])
-        self.assertNotIn("publish_writes", out)
+        self.assertNotIn("publication_records", out)
         self.assertEqual([(f["role"], f["video_id"]) for f in part["publications"]], [("full-16x9", "aaaaaaaaaa1")])
 
     def test_a_video_another_set_holds_is_excluded(self):
@@ -1592,7 +1381,6 @@ class Publications(ScanCase):
         self.assertEqual(code, 0, out)
         part = r.records()[SCAN_KEY]["youtube"]
         self.assertEqual((part["public"], [e["video_id"] for e in part["excluded"]]), ([], ["aaaaaaaaaa1"]))
-        self.assertEqual(out["publication_records"], [])
 
     def test_without_the_publications_nothing_is_matched(self):
         r = self.begun()
@@ -1613,68 +1401,6 @@ class Publications(ScanCase):
         self.assertEqual([s["video_id"] for s in part["scheduled"]], ["aaaaaaaaaa1"])
         self.assertEqual([(v["video_id"], v["status"]) for v in part["private"]], [("aaaaaaaaaa2", "unlisted")])
         self.assertEqual(part["public"], [])
-
-    def confirmed(self, r: ScanRun, files: list[str]) -> tuple[int, dict]:
-        """The scan, the owner's press on every is-song button it sent, and the scan again with his answers."""
-        code, out = r.cmr("scan", "youtube", *files)
-        self.assertEqual(code, 0, out)
-        r.replies(*[c["label"] for c in out["choices"] if c["action"] == "is-song"])
-        return r.cmr("scan", "youtube", *files, "--answers", out["offer"])
-
-    def test_the_one_public_full_video_the_queue_does_not_hold_is_handed_back_as_record_publication(self):
-        r = self.begun()
-        r.put(f"release:{SPEC}", {**r.records()[f"release:{SPEC}"], "idea": "night-bus"})
-        code, out = self.confirmed(r, r.youtube_files([cand("aaaaaaaaaa1")]))
-        self.assertEqual(code, 0, out)
-        [argv] = out["publication_records"]
-        self.assertEqual(self.flags(argv), {
-            "--set-key": f"release:{SPEC}", "--label": "Night Bus", "--origin": "scan", "--outcome": "verified",
-            "--destination-id": YOUTUBE_DESTINATION, "--role": "full-16x9", "--format": "long",
-            "--idea": "night-bus", "--platform-id": "aaaaaaaaaa1",
-            "--platform-url": "https://www.youtube.com/watch?v=aaaaaaaaaa1"})
-        self.assertIn("ai-integration record-publication", out["next"])
-        self.assertFalse(any(k.startswith("publish:") for k in r.records()))
-
-    def test_a_role_an_item_already_out_holds_is_recorded_as_its_next_number(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1"), cand("bbbbbbbbbb1")],
-                                publications=[pub("bbbbbbbbbb1"), pub(None, "full-16x9-2", state="rejected")])
-        code, out = self.confirmed(r, files)
-        self.assertEqual(code, 0, out)
-        self.assertEqual([self.flags(a)["--role"] for a in out["publication_records"]], ["full-16x9-2"])
-
-    def test_a_role_an_item_not_yet_out_holds_is_the_owners_conflict_never_a_second_number(self):
-        # Recorded beside a proposed full video, the video would go out twice once he approves the proposal.
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1")], publications=[pub(None, state="approved", visibility=None)])
-        code, out = self.confirmed(r, files)
-        self.assertEqual(code, 0, out)
-        self.assertEqual(out["publication_records"], [])
-        self.assertEqual([(c["video_id"], c["role"], c["state"]) for c in out["role_conflicts"]],
-                         [("aaaaaaaaaa1", "full-16x9", "approved")])
-        self.assertIn("Publishing", out["next"])
-
-    def test_a_role_held_at_another_destination_is_free_at_this_one(self):
-        # The queue keeps one live item per destination and role: another channel's full video is no conflict.
-        r = self.begun()
-        other = {**pub(None, state="approved", visibility=None), "destinationId": "f0f0f0f0-0000-4000-8000-00000000000c"}
-        code, out = self.confirmed(r, r.youtube_files([cand("aaaaaaaaaa1")], publications=[other]))
-        self.assertEqual(code, 0, out)
-        self.assertEqual(([self.flags(a)["--role"] for a in out["publication_records"]], out["role_conflicts"]),
-                         (["full-16x9"], []))
-
-    def test_none_of_these_never_discards_the_full_video_put_to_the_owner_to_confirm(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1"), cand("bbbbbbbbbb1", "ask", seconds=60)])
-        code, out = r.cmr("scan", "youtube", *files)
-        self.assertEqual(code, 0, out)
-        none = next(c for c in out["choices"] if c["action"] == "none-of-these")
-        r.replies(none["label"])
-        code, out = r.cmr("scan", "youtube", *files, "--answers", out["offer"])
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual([v["video_id"] for v in part["public"]], ["aaaaaaaaaa1"])
-        self.assertEqual(r.cmr("exposure", "--fresh-for", "upload")[1]["upload"], "full-out")
 
     def test_a_channels_scheduled_stands_over_a_queues_private(self):
         # The owner scheduled by hand a video the queue published private: it is out, never read as not out.
@@ -1708,8 +1434,7 @@ class Publications(ScanCase):
             publications=[pub("aaaaaaaaaa1", state="cancelled", visibility=None)]))
         self.assertEqual(code, 0, out)
         part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual(([v["video_id"] for v in part["private"]], out["publication_records"]),
-                         (["aaaaaaaaaa1"], []))
+        self.assertEqual([v["video_id"] for v in part["private"]], ["aaaaaaaaaa1"])
         self.assertNotIn("questions", part)
 
     def test_a_handed_off_video_youtube_made_public_reads_public(self):
@@ -1733,49 +1458,6 @@ class Publications(ScanCase):
         (r.dir / "publications.json").write_text(json.dumps({"success": False, "error": {"type": "X"}}))
         code, out = r.cmr("scan", "youtube", *files)
         self.assertEqual((code, out["code"], out["scan"]), (2, "PUBLICATIONS_UNREADABLE", "failed"), out)
-
-    def test_the_shorts_the_owner_names_take_the_story_preview_and_short_roles(self):
-        r = self.begun()
-        cands = [cand("aaaaaaaaaa1", "short", seconds=30), cand("aaaaaaaaaa2", "short", seconds=60),
-                 cand("aaaaaaaaaa3", "short", seconds=40, story=True, title="Night Bus (Story)"),
-                 cand("aaaaaaaaaa4", "short", seconds=40, story=True, title="Night Bus (Story) 2")]
-        files = r.youtube_files(cands, publications=[pub("ssssssssss1", "story-a", visibility="public")],
-                                also=("ssssssssss1",))
-        code, out = self.confirmed(r, files)
-        self.assertEqual(code, 0, out)
-        roles = {self.flags(a)["--platform-id"]: (self.flags(a)["--role"], self.flags(a)["--format"])
-                 for a in out["publication_records"]}
-        self.assertEqual(roles, {"aaaaaaaaaa1": ("preview-9x16", "short"), "aaaaaaaaaa2": ("short-9x16", "short"),
-                                 "aaaaaaaaaa3": ("story-b", "short"), "aaaaaaaaaa4": ("story-a-2", "short")})
-
-    def test_without_a_youtube_destination_nothing_is_handed_back_and_the_channel_read_stands(self):
-        r = self.begun()
-        r.save("destinations.json", [{"id": "f0f0f0f0-0000-4000-8000-00000000000b", "platform": "instagram",
-                                      "label": "IG", "paused": False}])
-        code, out = self.confirmed(r, r.youtube_files([cand("aaaaaaaaaa1")]))
-        self.assertEqual((code, out["publication_records"], out["destination_problem"]["code"]),
-                         (0, [], "DESTINATION_MISSING"), out)
-        self.assertIn("DESTINATION_MISSING", out["next"])
-        self.assertEqual([v["video_id"] for v in r.records()[SCAN_KEY]["youtube"]["public"]], ["aaaaaaaaaa1"])
-        # The claim stays the step's: the distributor's part is read in the same scan.
-        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
-        self.assertEqual(code, 0, out)
-
-    def test_with_several_youtube_destinations_the_one_the_set_uses_is_taken(self):
-        r = self.begun()
-        r.save("destinations.json", [
-            {"id": "f0f0f0f0-0000-4000-8000-00000000000c", "platform": "youtube", "label": "Old", "paused": False},
-            {"id": YOUTUBE_DESTINATION, "platform": "youtube", "label": "Channel", "paused": True}])
-        files = r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2", "short", seconds=60)],
-                                publications=[pub("ssssssssss1", "story-a")], also=("ssssssssss1",))
-        code, out = self.confirmed(r, files)
-        self.assertEqual(code, 0, out)
-        self.assertEqual({self.flags(a)["--destination-id"] for a in out["publication_records"]},
-                         {YOUTUBE_DESTINATION})
-        r.save("destinations.json", [{**d, "id": d["id"].replace("0000-4", "1111-4")} for d in
-                                     r.load("destinations.json", [])])
-        code, out = r.cmr("scan", "youtube", *files, "--dry-run")
-        self.assertEqual((code, out["destination_problem"]["code"]), (0, "DESTINATION_AMBIGUOUS"), out)
 
     def test_the_destination_is_read_only_when_something_is_handed_back(self):
         r = self.begun()

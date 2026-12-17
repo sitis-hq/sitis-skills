@@ -230,34 +230,68 @@ is `not verified`, or a question to the owner.
   take the channel's reading; of the queue's and the channel's reading, the one further out stands
   (public, then scheduled, then private or unlisted). The part keeps this release's set as
   read (`publications`: id, role, state, out, video, format, title) for `exposure`. A title with words
-  beyond the song's is asked; with another release of the same title, every upload no set holds is
-  asked. A full-length upload is taken for the release's without asking only when it is the one public
-  full-length video of the song in total: it is out at once, and put to the owner with one button
-  (`confirm`; Create Music Release's Requirement 16.4) before it is recorded; a "None of these" in the
-  same question never answers it. A second one and a
-  mix-length one go to the owner. The matcher drops the channel's noise words only beside the title (a bracket, a tag, a
-  segment after a separator): "Love Story" is asked for "Love". The release's subgenre (Task 2's
+  beyond the song's makes an upload `ask`; with another release of the same title, every upload no set
+  holds is `ask`. The matcher drops the channel's noise words only beside the title (a bracket, a tag, a
+  segment after a separator): "Love Story" is `ask` for "Love". The release's subgenre (Task 2's
   Subgenre row, else its `audio:<Spec id>:subgenre` record) is given to it to ignore, so the recipe's
   own titles, `Artist – Song (format) SubGenre`, are the song's. Each upload's format, long or short, is
   the matcher's: measured against the song's length (from 80 % of it, or over 180 s, it is long), never
   YouTube's 180-second Short limit alone, under which a two-minute song's full video falls, and long
   whenever an item of this release's set says so; an item's `short` stands only for an upload of unknown length. In "is it out" an
-  item's `long` wins over a scan's reading of the same video, and an upload of unknown length counts as
-  long but is never recorded.
-  An upload the owner said is the song's (or confirmed as its full video) and the set does not hold is
-  returned in `publication_records`: the flags of `ai-integration record-publication` (`--set-key
-  release:<spec> --label <title> --origin scan --outcome verified --destination-id <the project's YouTube
-  destination> --role <role> --format <format> [--idea <the release's>] --platform-id <id> --platform-url
-  <its watch URL>`), which the step runs exactly as given. The role: `full-16x9` for a long upload,
-  `story-a` then `story-b` for one the matcher reads as a story Short, `preview-9x16` for a Short of up
-  to 45 s, else `short-9x16`. Roles are counted at the destination recorded to (the queue keeps one live item per destination
-  and role). A role an item already out holds takes its next number (`full-16x9-2`; ADR-814); one an item not yet out holds (proposed, approved, acting, unknown) is a conflict
+  item's `long` wins over a scan's reading of the same video.
+  **A match only counts as out; nothing is recorded or asked from it.** A held upload, and an unheld one
+  the matcher classes `full` or `short`, count by their status (public, scheduled, private), several full
+  videos alike. An unheld `ask` one counts the same in an old release, where it may be the song; in a new
+  one it is a `lookalike`, reported and not out (a new release's videos are the queue's), and `unknown`
+  while its length is unknown. An upload whose status was not read leaves the part unverified.
+- **The owner's links.** A release is old when the channel has it public or scheduled (a held upload, or
+  a `full` or `short` match), the distributor lists it `live`, or it is committed and its date has
+  passed (the day after its date); it is new, and nothing of it is asked, when its set holds a live
+  `full-16x9` with texts (an item the queue was given and the owner did not reject or cancel:
+  `record-publication` gives an item none). For an old release, in a run a person
+  started and at most once per run, the scan asks the owner (`links:youtube`, one Done button) for the
+  links of every kind its set holds nothing of: the full video (`full-16x9`), the preview
+  (`preview-9x16`), the Short (`short-9x16`), the story Shorts (`story-a`, `story-b`); a kind is held by a
+  live item of its roles, numbered ones included, or any item with texts. The question names the
+  uploads that look like them (`matched`: `full`/`short` matches; `shown`: `ask` ones) and the links
+  refused last time. His answer is his messages after the question up to his Done press, read from the
+  chat by `scan links`: nothing is read before Done or after it, so a link he posts later in the step's
+  chat is no answer. Each YouTube link is read with youtube-data's `videos --with-files` and recorded
+  only when it is on the project's channel, its upload did not fail, no other set the run reaches holds
+  it (nor the matcher's `excluded`), and its length and frame fit a role: a Short runs at most 180 s and
+  is vertical or square (`story-a`, then `story-b` when its title holds "(story)"; `preview-9x16` up to
+  45 s; else `short-9x16`), the full video is landscape or square and runs 80 % to 125 % of the song
+  (`full-16x9`). Private, unlisted and scheduled videos are recorded too: a record says what is on the
+  platform, and the channel read says where. Each is returned in `publication_records`: the flags of
+  `ai-integration record-publication` (`--set-key release:<spec> --label <title> --origin imported
+  --outcome verified --destination-id <the project's YouTube destination> --role <role> --format
+  <format> [--idea <the release's>] --platform-id <id> --platform-url <its watch URL>`), which the step
+  runs exactly as given. Roles are counted at the destination recorded to (the queue keeps one live item
+  per destination and role). A role an item already out holds takes its next number (`short-9x16-2`;
+  ADR-814); one an item not yet out holds (proposed, approved, acting, unknown) is a conflict
   (`role_conflicts`), never a number, since that item would go out as a second copy: the owner rejects
-  or cancels it in Publishing and the next scan records the video. The destination is the project's one
+  or cancels it in Publishing and a later run records the video. The destination is the project's one
   YouTube destination (`list-destinations`), or of several the one the set already uses; without one
   nothing is recorded and the answer names the problem (`destination_problem`: `DESTINATION_MISSING`,
-  `DESTINATION_AMBIGUOUS`), while the part and the scan's claim stand. An upload whose status was not
-  read leaves the part unverified. Public uploads within 60 days of the release that did not match are
+  `DESTINATION_AMBIGUOUS`).
+  **What his Done settles.** Once every link of his answer is in the set, each kind he did not link is
+  settled and never asked again: "never published", or, when the question named a `full`/`short` match
+  of its format, "declined" (that upload keeps the kind out, and is never recorded). An `ask` upload the
+  question showed is then not this release's, once every kind of its format is held or settled; an
+  upload it did not show (new since) still counts. A link not yet recorded settles nothing (`pending`:
+  `scan links` records it first); one no role or destination can take yet (`blocked`: a role an item not
+  yet out holds, no YouTube destination) waits for the owner to clear it in Publishing, and nothing more
+  is asked meanwhile; a refused one is named in the question a later run a person starts sends. The
+  question's record (`kinds`, `matched`, `shown`) is memory, which a run can write, as the scan's question
+  records always were: what it settles still needs his Done in the chat. The answer lives in the chat, which a run cannot write; the question is this recipe's `offer:`
+  record (`kinds`, `matched`, `shown`, `run`, and `links`: the Done's time and each link's check), which
+  says nothing of what went out: the publications do (youtube-records' rule 4). No publications fact
+  exists for "this role never went out", and none is invented.
+  **Facebook and Instagram.** A post there is a kind of its own once a verb can verify its link: Meta's
+  adapter (its posts' inventory and reads, sitis-hq/sitis#603) is not built, and no step holds a Meta
+  connection. Until then neither is asked for, and a pasted link is only reported (`meta_links`), never
+  recorded.
+  Public uploads within 60 days of the release that did not match are
   kept (`nearby_unmatched`) for the owner's check before covers are offered on a release not out.
 - **The distributor.** From every page of My Music and the release's own page. My Music states no count
   of releases; it shows five and a "Show all releases" button (`button#show-all-btn`) that reads "Show
@@ -299,12 +333,12 @@ is `not verified`, or a question to the owner.
   nothing is read until he has said (`TITLE_UNCONFIRMED`); a scheduled run asks nothing and stops.
 - **Questions.** A question is recorded only once its message was sent, and supersedes the older one of
   its subject then. Passing a superseded question's id is refused (`OFFER_SUPERSEDED`); a press on it
-  still counts for the items only it listed. Each upload or entry is answered by the newest question
-  that listed it, read from the chat by every later scan, with or without `--answers`: an answer is
-  remembered, so a later step, or a run its dependency started, never asks again. "None of these"
-  answers every upload its question listed (public, scheduled or private) and only those: an upload the
-  question did not show (of unread status, recorded, or new since) is never discarded by it, and a new
-  one is asked in a question of its own. An item an open question lists is not asked again, with or
+  still counts for the items only it listed. Each distributor entry, and each video of the set gone from
+  the channel (`video-gone`), is answered by the newest question that listed it, read from the chat by
+  every later scan, with or without `--answers`: an answer is remembered, so a later step, or a run its
+  dependency started, never asks again. "None of these" answers every entry its question listed and only
+  those: an entry the question did not show is never discarded by it, and a new one is asked in a
+  question of its own. An item an open question lists is not asked again, with or
   without `--answers`: the part records that question's offer. When something new must be asked, the
   new question lists every item still open with it, so the question it supersedes leaves none behind.
 - **Claims.** One step scans a release at a time (`scan begin` claims `scan:<spec>:<generation>`; the

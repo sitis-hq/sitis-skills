@@ -24,6 +24,8 @@ ACTIONS = ("upscale", "regenerate", "approve", "keep", "stop", "resample", "use-
            # Short, is this distributor entry the song; and the story Shorts' slots, confirmed or not.
            "is-song", "not-song", "none-of-these", "is-story", "not-story", "is-entry", "confirm-slots",
            "other-dates",
+           # The links question: the owner pasted the links of what is out, and what he did not link never was.
+           "links-done",
            # Which title is the song's, when the instance's name, Task 1's and the record's disagree.
            "is-title",
            # A release's recorded album or video the platform no longer has: read it as it is now.

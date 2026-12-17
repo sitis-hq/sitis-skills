@@ -1282,7 +1282,7 @@ def release_subgenre(ctx: RunContext) -> str | None:
 
 
 def usable_subgenre(found: Any) -> str | None:
-    """A subgenre the matcher can ignore, or None: one without words would ignore nothing (pure: the dry scan too)."""
+    """A subgenre the matcher can ignore, or None: one without words would ignore nothing (pure)."""
     return found if isinstance(found, str) and found and distrokid.tokens(found) else None
 
 
@@ -1480,7 +1480,8 @@ def audio_seconds(ctx: RunContext) -> float | None:
     return None
 
 
-def offer_questions(ctx: RunContext, subject: str, text: str, choices: list[dict[str, Any]]) -> dict[str, Any]:
+def offer_questions(ctx: RunContext, subject: str, text: str, choices: list[dict[str, Any]],
+                    **extra: Any) -> dict[str, Any]:
     """Send a question as buttons; each label carries the offer id, as every offer's does.
 
     A newer question supersedes every earlier open one of the same subject, so an older press (an
@@ -1492,7 +1493,7 @@ def offer_questions(ctx: RunContext, subject: str, text: str, choices: list[dict
     offered_at = records.now_iso()
     older = open_offers(ctx, subject)
     rec = records.build("offer", id=oid, subject=subject, subjects=sorted({c["subject"] for c in choices}),
-                        choices=choices, offered_at=offered_at)
+                        choices=choices, offered_at=offered_at, **extra)
     chat.send_buttons(ctx, text, [{"label": c["label"], "command": c["label"]} for c in choices])
     # Recorded only once the owner can see it: an unsent question would be the newest for its items and
     # shadow the presses on the one he has. A failed record write after the send leaves a question
@@ -1557,13 +1558,10 @@ def scan_answers(ctx: RunContext, offer_id: str | None, subject: str) -> dict[st
         # item both list is answered by the newer one only (above), so the cut would lose answers, not guard them.
         live = {k: v for k, v in o.items() if k != "superseded_at"}
         got = chat.first_presses(live, chat.messages_after(ctx, o["offered_at"], 1))["answers"]
-        # The one public full video put to the owner to confirm is no candidate of "None of these": it is
-        # out already, and only its own button settles it.
-        confirm_only = {ch["subject"] for ch in o.get("choices") or [] if ch.get("confirm")}
         for item in mine:
             if item in got:
                 out[item] = {**got[item], "offer": o["id"]}
-            elif "*" in got and got["*"].get("action") == "none-of-these" and item not in confirm_only:
+            elif "*" in got and got["*"].get("action") == "none-of-these":
                 out[item] = {**got["*"], "offer": o["id"]}
     return out
 
@@ -1603,11 +1601,12 @@ def cmd_scan(a: argparse.Namespace) -> dict[str, Any]:
     ctx = read_context()
     ctx.need("spec_id", "process_id", "project_id", "chat_id")
     try:
-        return {"begin": scan_begin, "end": scan_end, "youtube": scan_youtube, "distrokid": scan_distrokid}[a.part](ctx, a)
+        return {"begin": scan_begin, "end": scan_end, "youtube": scan_youtube, "distrokid": scan_distrokid,
+                "links": scan_links}[a.part](ctx, a)
     except Refusal as e:
         # A read the tool refuses ends the scan: the step stops on it, and a claim left behind would lock
         # the release (a claim never expires). A typo is not a stop, and a read without the claim has none.
-        if a.part in ("youtube", "distrokid") and not a.dry_run and e.code not in INPUT_ERRORS:
+        if a.part in ("youtube", "distrokid", "links") and not a.dry_run and e.code not in INPUT_ERRORS:
             data, _ = scan_record(ctx)
             claim = (data or {}).get("claim") or {}
             if own_claim(ctx, claim) and not claim.get("ended"):
@@ -1864,19 +1863,22 @@ def upload_status(c: dict[str, Any]) -> str | None:
     return status if VISIBILITY_RANK[status] > VISIBILITY_RANK[out] else out
 
 
-def classify_youtube(match: dict[str, Any], videos: list[dict[str, Any]], answers: dict[str, Any],
-                     anchor: datetime, spec: str) -> dict[str, Any]:
-    """The channel's part from a match and the owner's answers: pure, so the dry scan runs this same code.
+def classify_youtube(match: dict[str, Any], videos: list[dict[str, Any]], anchor: datetime, *, old: bool,
+                     discard: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+    """The channel's part from a match: pure, and it asks nothing and records nothing.
 
-    `answers` holds one answer per upload, each from the newest question that listed it (`scan_answers`):
-    a "None of these" is there only for the uploads its question showed, and it drops each of them
-    (public, scheduled or private); an upload of unread status or a held one is never discarded by it.
-    `to_record` are the uploads the owner said are this release's and the queue does not hold: the step
-    hands each to the queue with `record-publication` (ADR-689). `confirm` is the one public full video of
-    the song in total, when the queue does not hold it: it counts as out at once, and is recorded only on
-    the owner's one-button confirmation (Create Music Release's Requirement 16.4).
+    A match only says what may be out. A held upload (this release's set names it, or a mix record gives it)
+    and an unheld one the matcher classes `full` or `short` count by their status, public, scheduled or
+    private: out, never recorded (a video is recorded only from the owner's link, `scan links`). An unheld
+    `ask` (other words in its title, another release of the same title, a length far from the song's) counts
+    the same in an old release, where it may be the song until the owner settles its kind; in a new one it is
+    a lookalike, reported and not out: a new release's videos are the queue's, and asking about every "Love
+    Story" for "Love" is the question the owner removed. One of unknown length is neither: its format is a
+    guess, so it leaves the part not verified (a video still processing may be the song's). `discard`: the
+    `ask` uploads the owner's links answer settled as not this release's (`links_status`); a held one is
+    never discarded.
     """
-    public, scheduled, private, unknown, pending = [], [], [], [], []
+    public, scheduled, private, unknown, lookalikes = [], [], [], [], []
     for c in match.get("candidates") or []:
         if c.get("format") not in ("long", "short"):
             # The format is the matcher's: the release's own set, else the song's length. Guessing it
@@ -1886,46 +1888,22 @@ def classify_youtube(match: dict[str, Any], videos: list[dict[str, Any]], answer
         status = upload_status(c)
         entry = {k: c.get(k) for k in ("video_id", "title", "published_at", "publish_at", "story", "duration_s",
                                        "format")}
-        said = answers.get(c["video_id"], {}).get("action")
-        if said == "not-song":
-            continue
-        # "None of these" answers every upload its question listed, public, scheduled or private alike;
-        # only the owner's press removes one, and a held upload is never in a question.
-        if said == "none-of-these" and not held(c) and status in ("public", "scheduled", "private", "unlisted"):
+        mine = held(c)
+        if not mine and c.get("class") == "ask" and c["video_id"] in discard:
             continue
         if status not in ("public", "scheduled", "private", "unlisted"):
             unknown.append(entry)  # status not read: neither out nor not out
-        elif status == "scheduled" and (held(c) or said == "is-song" or c.get("class") != "ask"):
+        elif not mine and c.get("class") == "ask" and not old:
+            if c.get("duration_s") is None:
+                unknown.append(entry)
+            else:
+                lookalikes.append({**entry, "status": status})
+        elif status == "scheduled":
             scheduled.append(entry)
         elif status in ("private", "unlisted"):
             private.append({**entry, "status": status})
-        elif held(c):
-            public.append(entry)
-        elif said == "is-song":
-            # A length YouTube has not stated yet makes the format a guess: it counts as long for "is it out",
-            # and is not recorded, since a recorded item would make the guess permanent.
-            public.append({**entry, **({"_record": c} if c.get("duration_s") is not None else {})})
         else:
-            pending.append(c)
-    # A full video is taken for the release's without a question only when it is the one public full video
-    # in total, held ones included: a second one (a lyric video, a re-upload) is the owner's to place. An
-    # earlier "None of these" never touches it: it was put to him with its own button (`scan_answers`). A held long video is the release's full video
-    # whatever its class (a subgenre after its title makes it `ask`), so beside it an unheld one is a
-    # second. Taken, it is out at once; it is recorded only once the owner confirms it.
-    fulls = [c for c in match.get("candidates") or [] if upload_status(c) == "public"
-             and (c.get("class") == "full" or (held(c) and c.get("format") == "long"))
-             and answers.get(c["video_id"], {}).get("action") != "not-song"]
-    lone = [c for c in pending if c.get("class") == "full"]
-    confirm = []
-    if len(fulls) == 1 and len(lone) == 1:
-        c = lone[0]
-        public.append({**{k: c.get(k) for k in ("video_id", "title", "published_at", "story", "duration_s")},
-                       "format": "long"})
-        confirm.append(c)
-        pending.remove(c)
-    questions = pending
-    to_record = [{k: c.get(k) for k in ("video_id", "title", "format", "story", "duration_s")}
-                 for c in (p.pop("_record") for p in public if "_record" in p)]
+            public.append(entry)
     seen = {c["video_id"] for c in match.get("candidates") or []} | {e["video_id"] for e in match.get("excluded") or []}
     nearby = []
     for v in videos:
@@ -1935,7 +1913,7 @@ def classify_youtube(match: dict[str, Any], videos: list[dict[str, Any]], answer
         if abs((at - anchor).days) <= NEARBY_DAYS:
             nearby.append({k: v.get(k) for k in ("video_id", "title", "published_at", "duration_s")})
     return {"public": public, "scheduled": scheduled, "private": private, "unknown": unknown,
-            "questions": questions, "confirm": confirm, "to_record": to_record, "nearby_unmatched": nearby}
+            "lookalikes": lookalikes, "nearby_unmatched": nearby}
 
 
 # The recipe's 9:16 preview runs 30 s and its Short 60 s (design, Task 4): a Short the owner names that
@@ -1946,7 +1924,7 @@ PREVIEW_MAX_SECONDS = 45
 def record_roles(to_record: list[dict[str, Any]], own_set: list[dict[str, Any]]
                  ) -> tuple[list[tuple[dict[str, Any], str]], list[dict[str, Any]]]:
     """Each upload to record with the role it takes in this release's set, and the ones no role can take
-    yet (pure: the dry scan too).
+    yet (pure).
 
     A role no live item holds (rejected and cancelled ones free it: the queue's one live item per
     destination and role) is taken as it is. One an item already out holds, or an earlier upload here
@@ -1983,17 +1961,12 @@ def record_roles(to_record: list[dict[str, Any]], own_set: list[dict[str, Any]]
     return found, conflicts
 
 
-def confirmed_records(got: dict[str, Any]) -> list[dict[str, Any]]:
-    """What `classify_youtube` puts to the owner to confirm, in `to_record`'s shape: what a press records."""
-    # As `classify_youtube`'s is-song branch: the matcher's format, and nothing of a length not yet stated.
-    return [{"video_id": c["video_id"], "title": c.get("title"), "format": c.get("format"), "story": c.get("story"),
-             "duration_s": c.get("duration_s")} for c in got["confirm"] if c.get("duration_s") is not None]
-
-
 def publication_argv(c: dict[str, Any], role: str, spec: str, label: str, destination: str,
                      idea: str | None) -> list[str]:
-    """The flags of one `ai-integration record-publication`: a video already out that the queue does not hold."""
-    return ["--set-key", f"release:{spec}", "--label", label, "--origin", "scan", "--outcome", "verified",
+    """The flags of one `ai-integration record-publication`: a video already out, which the owner linked and
+    the queue does not hold. Its origin is `imported`: the owner's own account of what is out, the census
+    ADR-814 and ADR-689 (point 5) record so; the scan itself attributes nothing."""
+    return ["--set-key", f"release:{spec}", "--label", label, "--origin", "imported", "--outcome", "verified",
             "--destination-id", destination, "--role", role, "--format", c["format"],
             *(["--idea", idea] if idea else []),
             "--platform-id", c["video_id"], "--platform-url", f"https://www.youtube.com/watch?v={c['video_id']}"]
@@ -2008,7 +1981,7 @@ def youtube_destination(own_set: list[dict[str, Any]]) -> str:
 
 
 def pick_youtube_destination(data: dict[str, Any], own_set: list[dict[str, Any]]) -> str:
-    """`youtube_destination` over a `list-destinations` answer already read (pure: the dry scan too)."""
+    """`youtube_destination` over a `list-destinations` answer already read (pure)."""
     found = [d for d in data.get("destinations") or [] if isinstance(d, dict) and d.get("platform") == "youtube"]
     if not found:
         raise Refusal("DESTINATION_MISSING", "the project has no YouTube destination, so a video already out cannot "
@@ -2105,7 +2078,7 @@ RECORDED_PREFIXES = ("publish:", "youtube:", "claim:upload:")
 
 
 def recorded_video_ids(recs: list[dict[str, Any]]) -> list[str]:
-    """Every video id the recipe's own records name, in their order (pure: the dry scan too)."""
+    """Every video id the recipe's own records name, in their order (pure)."""
     found: list[str] = []
 
     def walk(node: Any) -> None:
@@ -2131,7 +2104,7 @@ LIST_UPLOADS = "`data_api.py uploads --mine --max 5000 --with-stats` (no --since
 
 def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel: str,
                   recorded: list[str]) -> list[str]:
-    """The channel's list is the profile's channel and whole, or nothing is read from it (pure: the dry scan too).
+    """The channel's list is the profile's channel and whole, or nothing is read from it (pure).
 
     `channel_row` is the token's own channel, the first row of `data_api.py channels --mine`; `recorded`
     every video id the recipe's own records name. Returns the recorded ids YouTube no longer has on this
@@ -2196,13 +2169,351 @@ def check_uploads(uploads: dict[str, Any], channel_row: dict[str, Any], channel:
     return lost
 
 
+# --- The owner's links: what of an old release is out, recorded from his own links ------------------------
+#
+# An old release's posts are recorded from the owner's links, never from a match: the step asks him, once
+# per run a person started, for the link of each kind the publishing queue holds nothing of, and records
+# each link the platform verifies with `record-publication --origin imported`. What he did not link when he
+# pressed Done was never published, and is not asked again: his press is read from the chat, and the question
+# it answers is this recipe's `offer:` record, which says nothing of what went out (youtube-records' rule 4).
+
+# Each kind of post a release has on YouTube: its format and the roles of its set (youtube-records' rule 19).
+LINK_KINDS: dict[str, tuple[str, tuple[str, ...], str]] = {
+    "full": ("long", ("full-16x9",), "the full video"),
+    "preview": ("short", ("preview-9x16",), "the 30-second preview"),
+    "short": ("short", ("short-9x16",), "the Short"),
+    "story": ("short", ("story-a", "story-b"), "the story Shorts"),
+}
+# A Facebook or Instagram post is a kind as well once a verb can verify its link: Meta's adapter (its posts'
+# inventory and reads, sitis-hq/sitis#603) is not built, no step of this recipe holds a Meta connection, and
+# an unverified link is never recorded. Until then none is asked for, and a pasted one is only reported.
+META_VERIFIERS: dict[str, Any] = {"facebook": None, "instagram": None}
+LINKS_SUBJECT = "links:youtube"
+LINKS_DONE = "Done: what I did not link was never published"
+YOUTUBE_LINK = re.compile(r"(?:https?://)?(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?(?:[^\s#]*?&)?v=|shorts/"
+                          r"|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", re.I)
+META_LINK = re.compile(r"(?:https?://)?(?:[a-z0-9-]+\.)?(facebook\.com|fb\.watch|instagram\.com)/\S+", re.I)
+LINK_HINTS_MAX = 15  # candidates named in the question; the rest are counted
+SHORT_MAX_SECONDS = 180  # YouTube's longest Short
+FULL_SHARE, FULL_MAX_SHARE = 0.8, 1.25  # a full video's length against the song's (youtube-records' matcher)
+UPLOAD_FAILED = ("failed", "rejected", "deleted")
+
+
+def base_role(role: str | None) -> str:
+    return re.sub(r"-[0-9]+$", "", str(role or ""))
+
+
+def kind_of_role(role: str | None) -> str | None:
+    return next((k for k, (_, roles, _) in LINK_KINDS.items() if base_role(role) in roles), None)
+
+
+def kinds_held(own_set: list[dict[str, Any]]) -> set[str]:
+    """The kinds this release's set holds: a live item of a kind's roles, or any item the queue was given
+    texts for (enqueued, in any state, a rejected or cancelled one too: the queue has dealt with that kind).
+    `record-publication` gives an item no texts, which youtube-records' `where_out` relies on as well."""
+    return {k for f in own_set if (k := kind_of_role(f.get("role")))
+            and (f.get("state") not in ("rejected", "cancelled") or f.get("title"))}
+
+
+def queue_owns(own_set: list[dict[str, Any]]) -> bool:
+    """A release whose full video the queue was given is new: the worker records what it publishes, and
+    nothing of it is asked. Shorts the queue proposes for an old song do not make it new, and neither does a
+    full video the owner rejected or cancelled (proposed for a song whose video was out already)."""
+    return any(base_role(f.get("role")) == "full-16x9" and f.get("title")
+               and f.get("state") not in ("rejected", "cancelled") for f in own_set)
+
+
+def release_is_old(match: dict[str, Any], release: dict[str, Any] | None, distrokid_state: str | None,
+                   today: str) -> bool:
+    """Out before the queue knew it (pure): the channel has the song public or scheduled (a held upload, or
+    one the matcher classes the song's), the distributor lists it live, or its date passed once committed."""
+    for c in match.get("candidates") or []:
+        if upload_status(c) in ("public", "scheduled") and (held(c) or c.get("class") in ("full", "short")):
+            return True
+    rel = release or {}
+    if "live" in (distrokid_state, rel.get("distributor_state")):
+        return True
+    return rel.get("status") == "committed" and bool(rel.get("date")) and str(rel["date"])[:10] < today
+
+
+def links_in(text: str) -> tuple[list[str], list[str]]:
+    """The YouTube video ids and the Meta links in one message (pure)."""
+    return ([m.group(1) for m in YOUTUBE_LINK.finditer(text)],
+            [m.group(0) for m in META_LINK.finditer(text)])
+
+
+def links_window(offer: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """The owner's answer to a links question (pure): his messages after it, up to his Done press.
+
+    Only the person posts in the chat (`await-reply` counts human messages only), so a link here is his.
+    Nothing after Done is read: a link he posts later in the step's chat (a reference, a change he asks
+    for) is no answer. Without Done nothing is answered, and a press after the question was superseded
+    is no Done.
+    """
+    done_labels = {c["label"] for c in offer.get("choices") or [] if c.get("action") == "links-done"}
+    offered, cut = ts(offer.get("offered_at")), ts(offer.get("superseded_at"))
+    youtube: list[str] = []
+    meta: list[str] = []
+    for msg in messages:
+        at = ts(msg.get("at"))
+        if at is None or (offered is not None and at <= offered):
+            continue
+        if cut is not None and at > cut:
+            break
+        if msg.get("text") in done_labels:
+            return {"done": str(msg["at"]), "youtube": list(dict.fromkeys(youtube)), "meta": meta}
+        ids, others = links_in(msg.get("text") or "")
+        youtube += ids
+        meta += others
+    return {"done": None, "youtube": list(dict.fromkeys(youtube)), "meta": meta}
+
+
+def answer_state(offer: dict[str, Any], window: dict[str, Any], own_ids: set[str]) -> dict[str, Any]:
+    """What one answered links question settles (pure). Every link must be in the set (recorded) first:
+    a link not yet checked leaves it `pending` (the step runs `scan links`), one no role or destination can
+    take yet `blocked` (the owner clears it in Publishing; a later `scan links` records it), a refused one
+    `refused` (asked again in a later run a person starts, naming it). Clean, it settles each kind it asked: one a
+    link filled is held; one whose matched upload it showed and he did not link is `declined` (that upload
+    keeps the kind out, and it is never recorded or asked again); the rest were never published."""
+    if not window["done"]:
+        return {"state": "open"}
+    checked = (offer.get("links") or {}).get("checked") or {}
+    unheld = [v for v in window["youtube"] if v not in own_ids]
+    if unheld:
+        waiting = ("conflict", "destination")
+        refused = {v: checked[v] for v in unheld if checked.get(v) not in (None, "verified", *waiting)}
+        if len(refused) == len(unheld):
+            return {"state": "refused", "refused": refused}
+        todo = [v for v in unheld if v not in refused]
+        if all(checked.get(v) in waiting for v in todo):
+            return {"state": "blocked", "ids": todo}
+        return {"state": "pending", "ids": todo}
+    matched = offer.get("matched") or {}
+    settled = {}
+    for k in offer.get("kinds") or []:
+        settled[k] = "declined" if matched.get(LINK_KINDS[k][0]) else "not-published"
+    return {"state": "answered", "settled": settled}
+
+
+def links_status(ctx: RunContext, own_set: list[dict[str, Any]]) -> dict[str, Any]:
+    """Every links question of this release and what its answers settle, read from the chat up to each one's
+    Done (a Done after its question was superseded is no answer: `links_window`)."""
+    own_ids = {str(f["video_id"]) for f in own_set if f.get("video_id")
+               and f.get("state") not in ("rejected", "cancelled")}
+    held_kinds = kinds_held(own_set)
+    offers = sorted(subject_offers(ctx, LINKS_SUBJECT), key=lambda o: o["offered_at"])
+    settled: dict[str, str] = {}
+    shown: dict[str, set[str]] = {"long": set(), "short": set()}
+    out: dict[str, Any] = {"open": None, "pending": None, "blocked": None, "refused": {}, "this_run": None}
+    for o in offers:
+        if o.get("run") == ctx.run_id:
+            out["this_run"] = o
+        done_labels = {c["label"] for c in o.get("choices") or [] if c.get("action") == "links-done"}
+        # Read up to his Done only: the chat behind an answered question is never read again in full.
+        msgs = chat.messages_after(ctx, o["offered_at"], 1, lambda m: any(x["text"] in done_labels for x in m))
+        window = links_window(o, msgs)
+        st = answer_state(o, window, own_ids)
+        if st["state"] == "open":
+            if not o.get("superseded_at"):
+                out["open"] = o
+        elif st["state"] in ("pending", "blocked"):
+            out[st["state"]] = {"offer": o["id"], "ids": st["ids"]}
+        elif st["state"] == "refused":
+            out["refused"] = st["refused"]
+        else:
+            out["refused"] = {}
+            for k, how in st["settled"].items():
+                if k not in held_kinds:
+                    settled[k] = how
+            for fmt in shown:
+                shown[fmt] |= set((o.get("shown") or {}).get(fmt) or [])
+    # A shown `ask` upload is settled away only once every kind of its format is held or answered.
+    done = held_kinds | set(settled)
+    discard = {v for fmt, ids in shown.items()
+               if all(k in done for k, (f, _, _) in LINK_KINDS.items() if f == fmt) for v in ids}
+    return {**out, "settled": settled, "discard": discard}
+
+
+def links_question(title: str, kinds: list[str], matched: list[dict[str, Any]], shown: list[dict[str, Any]],
+                   refused: dict[str, str]) -> str:
+    """The links question's text (pure): the kinds the queue holds nothing of, the uploads that look like
+    them, and the links refused last time."""
+    def line(c: dict[str, Any]) -> str:
+        secs = c.get("duration_s")
+        length = f"{int(secs) // 60}:{int(secs) % 60:02d}" if secs is not None else "length unknown"
+        return f"• {c.get('title')} — https://youtu.be/{c['video_id']} ({length}, {c.get('status') or 'public'})"
+
+    names = ", ".join(LINK_KINDS[k][2] for k in kinds)
+    text = [f"{title}: the publishing queue holds nothing of {names}. If any of them was published, paste its "
+            "link here, in one message or several, then press Done. What you do not link counts as never "
+            "published, and you will not be asked about it again."]
+    if refused:
+        text.append("Last time these links could not be recorded:")
+        text += [f"• https://youtu.be/{v}: {why}" for v, why in refused.items()]
+    hints = matched + shown
+    if matched:
+        text.append("The channel has uploads that look like this song's: paste each link that is one of them.")
+    elif shown:
+        text.append("These uploads on the channel might be this song's:")
+    text += [line(c) for c in hints[:LINK_HINTS_MAX]]
+    if len(hints) > LINK_HINTS_MAX:
+        text.append(f"…and {len(hints) - LINK_HINTS_MAX} more.")
+    return "\n".join(text)
+
+
+def link_role_shape(row: dict[str, Any], song_seconds: float) -> tuple[dict[str, Any] | None, str | None]:
+    """A linked video's format, from its length and its frame as viewers see it (pure). A Short runs at
+    most 180 s and is vertical or square; the full video is landscape (or square) and runs about the song's
+    length. Anything else fits no role of the set, and a frame YouTube does not state leaves a Short
+    unproven."""
+    secs, frame = row.get("duration_s"), row.get("orientation")
+    if secs is None:
+        return None, "YouTube states no length yet (still processing): paste it again once it is processed"
+    fits_full = FULL_SHARE * song_seconds <= secs <= FULL_MAX_SHARE * song_seconds
+    if secs <= SHORT_MAX_SECONDS and frame in ("vertical", "square"):
+        return {"format": "short", "story": "(story)" in str(row.get("title") or "").lower()}, None
+    if frame in ("horizontal", "square") and fits_full or frame is None and fits_full and secs > SHORT_MAX_SECONDS:
+        return {"format": "long", "story": False}, None
+    if frame is None:
+        return None, "YouTube states neither its frame nor a length a full video of the song has"
+    return None, (f"a {frame} video of {round(secs)} s fits no role: a Short runs at most {SHORT_MAX_SECONDS} s "
+                  f"and is vertical; the full video runs about the song's {round(song_seconds)} s")
+
+
+def link_problem(vid: str, row: dict[str, Any] | None, channel: str, song_seconds: float,
+                 others: dict[str, str], excluded: set[str]) -> tuple[dict[str, Any] | None, str | None]:
+    """One linked video, checked against the platform's read of it (pure): what is recorded, or why not."""
+    if row is None:
+        return None, "YouTube has no such video (deleted, or the link is mistyped)"
+    if row.get("channel_id") != channel:
+        return None, f"it is on another channel ({row.get('channel_title') or row.get('channel_id')})"
+    if row.get("upload_status") in UPLOAD_FAILED:
+        return None, f"its upload {row['upload_status']}"
+    if vid in others:
+        return None, f"the publishing queue holds it in {others[vid]}"
+    if vid in excluded:
+        return None, "another release or the Mix holds it"
+    shape, why = link_role_shape(row, song_seconds)
+    if why:
+        return None, why
+    return {"video_id": vid, "title": row.get("title"), "duration_s": row.get("duration_s"), **shape}, None
+
+
+def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
+    """The owner's answer to a links question, verified and handed back as `record-publication` entries.
+
+    Run inside the scan's claim. Nothing is recorded before his Done press; each YouTube link is read with
+    youtube-data's `videos --with-files` (the agent's file, as the uploads list is) and recorded only when it
+    is this project's channel's, its upload did not fail, no other set the run reaches holds it, and its
+    length and frame fit a role. A link the set holds already is not recorded again.
+    """
+    for flag in ("offer", "profile_template_id", "publications_file", "records_py"):
+        if not getattr(a, flag):
+            raise Refusal("USAGE", f"scan links needs --{flag.replace('_', '-')}")
+    if a.dry_run:
+        raise Refusal("USAGE", "scan links has no dry run: it records the check of each link on the question")
+    matcher = Path(a.records_py).resolve()
+    if matcher.parts[-3:] != MATCHER or not matcher.is_file():
+        raise Refusal("USAGE", f"--records-py must be youtube-records' {'/'.join(MATCHER)}, not {a.records_py}")
+    scan_claim_holds(ctx, scan_record(ctx)[0])
+    offer = read_offer(ctx, a.offer)
+    if offer.get("subject") != LINKS_SUBJECT:
+        raise Refusal("OFFER_SUBJECT", f"offer {a.offer} is not a links question")
+    window = links_window(offer, chat.messages_after(ctx, offer["offered_at"], 1))
+    meta = [{"url": u, "recorded": False, "why": "a Facebook or Instagram link is recorded once Meta's reads can "
+             "verify it; they are not built yet"} for u in window["meta"]]
+    if not window["done"]:
+        return {"offer": a.offer, "state": "open", "publication_records": [], "meta_links": meta,
+                "next": "nothing is recorded before the owner presses Done"}
+    facts = publication_facts(str(matcher), a.publications_file)
+    own_set = [f for f in facts if f.get("set_kind") == "release" and f.get("spec") == ctx.spec_id]
+    own_ids = {str(f["video_id"]) for f in own_set if f.get("video_id")
+               and f.get("state") not in ("rejected", "cancelled")}
+    todo = [v for v in window["youtube"] if v not in own_ids]
+    already = [v for v in window["youtube"] if v in own_ids]
+    if todo and not a.videos_file:
+        return {"offer": a.offer, "state": "need_videos", "need_videos": todo, "publication_records": [],
+                "meta_links": meta,
+                "next": f"youtube-data: scripts/data_api.py videos --id {','.join(todo)} --with-files > <file>, "
+                        "then scan links again with --videos-file <file>"}
+    rows = {}
+    if todo:
+        doc = read_json_file(a.videos_file, "--videos-file")
+        if not isinstance(doc, dict):
+            raise Refusal("USAGE", "--videos-file is not youtube-data's `videos` answer")
+        rows = {v.get("video_id"): v for v in doc.get("videos") or [] if isinstance(v, dict)}
+        if not set(todo) <= set(rows) | set(doc.get("missing") or []):
+            raise Refusal("USAGE", "--videos-file does not answer for " + ", ".join(
+                sorted(set(todo) - set(rows) - set(doc.get("missing") or []))) + ": read those ids with "
+                "`data_api.py videos --with-files`")
+        if any("orientation" not in rows[v] for v in todo if v in rows):
+            raise Refusal("USAGE", "--videos-file was read without --with-files: a Short is told by its frame")
+    channel = channel_profile(ctx, a.profile_template_id)["channel_id"]
+    seconds = audio_seconds(ctx)
+    if seconds is None:
+        raise Refusal("AUDIO_LENGTH_MISSING", "the song's own length is unknown (no audio record and no audio file of "
+                      f"{AUDIO_STEP}): a linked video's role is told by it")
+    others = {str(f["video_id"]): f["set_key"] for f in facts if f.get("video_id") and f not in own_set
+              and f.get("state") not in ("rejected", "cancelled")}
+    part = ((scan_record(ctx)[0] or {}).get("youtube") or {})
+    excluded = {str(e.get("video_id")) for e in part.get("excluded") or [] if isinstance(e, dict)}
+    matched_ids = {c.get("video_id") for k in ("public", "scheduled", "private", "unknown", "lookalikes")
+                   for c in part.get(k) or []}
+    ok, refused = [], {}
+    for v in todo:
+        got, why = link_problem(v, rows.get(v), channel, seconds, others, excluded)
+        if why:
+            refused[v] = why
+        else:
+            ok.append(got)
+    release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
+    title = release_title(ctx, release)
+    destination, destination_problem, found, conflicts = None, None, [], []
+    if ok:
+        try:
+            destination = youtube_destination(own_set)
+        except Refusal as e:
+            destination_problem = {"code": e.code, "error": str(e)}
+        if destination:
+            found, conflicts = record_roles(ok, [f for f in own_set if f.get("destination_id") == destination])
+    idea = (release or {}).get("idea")
+    entries = [publication_argv(c, role, ctx.spec_id, title, destination, idea if isinstance(idea, str) else None)
+               for c, role in found]
+    checked = {**refused, **({c["video_id"]: "destination" for c in ok} if destination_problem else {}),
+               **{c["video_id"]: "verified" for c, _ in found},
+               **{c["video_id"]: "conflict" for c in conflicts}}
+    rec = {**strip(offer), "links": {"done_at": window["done"], "checked": checked}}
+    write(ctx, offer["_key"], records.build("offer", **rec), replace=offer)
+    said = []
+    if entries:
+        said.append("run each publication_records entry as `ai-integration record-publication <entry>`, exactly "
+                    "as given; PUBLICATION_ITEM_KEY_TAKEN means the set changed meanwhile: stop, and never retry "
+                    "with another role")
+    if refused:
+        said.append("tell the owner which links could not be recorded and why (`refused`): a later run he starts "
+                    "asks him again for those kinds")
+    if conflicts:
+        said.append("role_conflicts: the set holds that role in an item not yet out; tell the owner to reject or "
+                    "cancel it in Publishing, then run this step again")
+    if destination_problem:
+        said.append(f"{destination_problem['code']}: nothing is recorded; {destination_problem['error']}")
+    return {"offer": a.offer, "state": "answered", "publication_records": entries,
+            "recorded": [{"video_id": c["video_id"], "title": c.get("title"), "role": role,
+                          **({"title_not_matched": True} if c["video_id"] not in matched_ids else {})}
+                         for c, role in found],
+            "already_recorded": already, "refused": [{"video_id": v, "why": w} for v, w in refused.items()],
+            "role_conflicts": conflicts, "meta_links": meta,
+            **({"destination_problem": destination_problem} if destination_problem else {}),
+            "next": "; ".join(said) or None}
+
+
 def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     """The channel's part: which uploads are this release's, public, scheduled or private (read-only).
 
     The match is made here, by youtube-records' own matcher, from the channel's list, the run's
     `list-publications` answer and the memory of this recipe and of the recipes whose sets it reaches; the
-    title, the song's length and the records are the tool's, never the agent's. What the owner says is
-    this release's and the queue does not hold comes back as `publication_records`, which the step runs.
+    title, the song's length and the records are the tool's, never the agent's. A match only counts as out;
+    for an old release the owner is asked for his links (`links`), which `scan links` records.
     """
     for flag in ("profile_template_id", "channels_file", "uploads_file", "publications_file", "records_py"):
         if not getattr(a, flag):
@@ -2248,109 +2559,102 @@ def scan_youtube(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     data, _ = scan_record(ctx)
     old_offer = (((data or {}).get("youtube") or {}).get("questions") or {}).get("offer")
     answers = scan_answers(ctx, a.answers or None, "scan:youtube")
-    got = classify_youtube(match, videos, answers, nearby_anchor(ctx, release), ctx.spec_id)
-    public, scheduled, private, unknown, questions, nearby = (
-        got[k] for k in ("public", "scheduled", "private", "unknown", "questions", "nearby_unmatched"))
-    # The destination is read before the roles: the queue keeps one live item per destination and role.
-    destination, destination_problem = None, None
-    if got["to_record"]:
-        try:
-            destination = youtube_destination(own_set)
-        except Refusal as e:
-            destination_problem = {"code": e.code, "error": str(e)}
-    found, conflicts = record_roles(got["to_record"], [f for f in own_set if f.get("destination_id") == destination]) \
-        if destination else ([], [])
+    dk_state = ((data or {}).get("distrokid") or {}).get("state")
+    old = release_is_old(match, release, dk_state, datetime.now(timezone.utc).date().isoformat())
+    owned = queue_owns(own_set)
+    links = links_status(ctx, own_set) if old and not owned else {"settled": {}, "discard": set(), "open": None,
+                                                                    "pending": None, "blocked": None, "refused": {},
+                                                                    "this_run": None}
+    got = classify_youtube(match, videos, nearby_anchor(ctx, release), old=old, discard=links["discard"])
+    public, scheduled, private, unknown, lookalikes, nearby = (
+        got[k] for k in ("public", "scheduled", "private", "unknown", "lookalikes", "nearby_unmatched"))
     # A video this release's set holds that YouTube no longer has on the channel (deleted, or another
     # channel's): this release's state is the owner's to say, so it is asked and stays not verified until
     # he answers.
     gone = [v for v in lost if ctx.spec_id in by_video.get(v, set())
             and answers.get(v, {}).get("action") != "video-gone"]
-    questions = questions + [{"video_id": v, "gone": True} for v in gone]
-    if candidate and not (public or scheduled or private or unknown or questions) \
+    if candidate and not (public or scheduled or private or unknown or gone or lookalikes) \
             and not found_under((data or {}).get("distrokid"), title):
         raise unconfirmed_candidate(ctx, candidate, title, "the channel")
     out: dict[str, Any] = {}
     asked = None
-    # A question is sent only when something no question lists must be asked: an upload an open question
-    # lists waits for its press (review 4, L2). When one is sent, it lists every upload still open, the
-    # pending ones too: it supersedes the older question, whose uploads would otherwise be pending
-    # nowhere and asked anew by the next scan, superseding it in turn (review 5, R5-1).
-    # The one public full video the queue does not hold is put to the owner with one button, in the same
-    # question: until he presses it, it counts as out and nothing is recorded.
-    asks = questions + [{**c, "confirm": True} for c in got["confirm"]]
     pending = pending_items(ctx, "scan:youtube")
-    new = [c for c in asks if c["video_id"] not in
-           (listed_items(ctx, "scan:youtube") if a.answers else pending)]
-    to_ask = asks if new else []
-    waiting_on = next((pending[c["video_id"]] for c in asks if c["video_id"] in pending), None)
-    if to_ask and not a.dry_run and ctx.started_by == "person":
+    new = [v for v in gone if v not in (listed_items(ctx, "scan:youtube") if a.answers else pending)]
+    waiting_on = next((pending[v] for v in gone if v in pending), None)
+    if new and not a.dry_run and ctx.started_by == "person":
         # A scanner whose claim was taken over while it read asks nothing: its question would supersede
-        # the new scanner's (review 4, L1).
+        # the new scanner's (review 4, L1). The question lists every gone video, the pending ones too.
         scan_claim_holds(ctx, scan_record(ctx)[0])
-        choices = []
-        for c in to_ask:
-            if c.get("gone"):
-                choices.append({"label": f"The recorded video {c['video_id']} is no longer {title}'s: read {title} "
-                                "from the channel as it is now", "action": "video-gone", "subject": c["video_id"]})
-                continue
-            name = f"{c.get('title')} ({c['video_id']}, {round(c.get('duration_s') or 0)} s)"
-            if c.get("confirm"):
-                choices.append({"label": f"{name} is {title}'s full video: record it", "action": "is-song",
-                                "subject": c["video_id"], "confirm": True})
-                continue
-            choices += [{"label": f"{name} is {title}", "action": "is-song", "subject": c["video_id"]},
-                        {"label": f"{name} is not {title}", "action": "not-song", "subject": c["video_id"]}]
-        if any(not c.get("gone") and not c.get("confirm") for c in to_ask):
-            choices.append({"label": f"None of these is {title}", "action": "none-of-these", "subject": "*"})
-            text = (f"{title}: these uploads of the channel could be this song, and the tool does not guess which. "
-                    "Press one button per video, or None of these.")
-        else:
-            text = f"{title}:"
-        if any(c.get("confirm") for c in to_ask):
-            text += (f" {', '.join(c['video_id'] for c in to_ask if c.get('confirm'))} is the channel's one public "
-                     "full-length video of this song, and the publishing queue does not hold it. It already counts "
-                     "as out; press to record it as this release's full video.")
-        if any(c.get("gone") for c in to_ask):
-            text += (f" the publishing queue holds {', '.join(c['video_id'] for c in to_ask if c.get('gone'))} as "
-                     "this release's, and YouTube no longer has it on the channel (deleted, or another channel's). "
-                     "Until you answer, this release stays not verified; the others are read as usual. The queue's "
-                     "item stays until you cancel it on the Publishing page.")
-        if any(c.get("same_title_release") for c in to_ask):
-            text += f" Another release is also called {title}: " + to_ask[0].get("same_title_release", "") + "."
+        choices = [{"label": f"The recorded video {v} is no longer {title}'s: read {title} from the channel as "
+                    "it is now", "action": "video-gone", "subject": v} for v in gone]
+        text = (f"{title}: the publishing queue holds {', '.join(gone)} as this release's, and YouTube no longer "
+                "has it on the channel (deleted, or another channel's). Until you answer, this release stays not "
+                "verified; the others are read as usual. The queue's item stays until you cancel it on the "
+                "Publishing page.")
         asked = offer_questions(ctx, "scan:youtube", text, choices)
         out.update(asked)
-    part = {"verified": not questions and not unknown, "as_of": records.now_iso(), "channel_id": channel,
+    # The owner's links (an old release only): asked once per run a person started, for each kind the set
+    # holds nothing of and no answer settled; never while an answer waits to be recorded.
+    due = [k for k in LINK_KINDS if k not in kinds_held(own_set) and k not in links["settled"]] \
+        if old and not owned else []
+    links_out = None
+    if links["pending"]:
+        links_out = {"offer": links["pending"]["offer"], "state": "pending", "kinds": due}
+    elif links["blocked"]:
+        # A link no role or destination can take yet: the owner clears it in Publishing, and a later run
+        # records it; nothing more is asked meanwhile.
+        links_out = {"offer": links["blocked"]["offer"], "state": "blocked", "kinds": due,
+                     "ids": links["blocked"]["ids"]}
+    elif due:
+        mine_open = links["open"] if links["open"] and links["open"].get("run") == ctx.run_id else None
+        if mine_open or links["this_run"] or a.dry_run or ctx.started_by != "person":
+            if links["open"]:
+                links_out = {"offer": links["open"]["id"], "state": "open", "kinds": due}
+        else:
+            scan_claim_holds(ctx, scan_record(ctx)[0])
+            fmts = {LINK_KINDS[k][0] for k in due}
+            unheld = [c for c in match.get("candidates") or [] if not held(c) and c.get("format") in fmts
+                      and c["video_id"] not in links["discard"]]
+            matched = [{**c, "status": upload_status(c)} for c in unheld if c.get("class") in ("full", "short")]
+            shown = [{**c, "status": upload_status(c)} for c in unheld if c.get("class") == "ask"]
+            text = links_question(title, due, matched, shown, links["refused"])
+            sent = offer_questions(
+                ctx, LINKS_SUBJECT, text, [{"label": LINKS_DONE, "action": "links-done", "subject": "*"}],
+                kinds=due, run=ctx.run_id,
+                matched={f: [c["video_id"] for c in matched if c["format"] == f] for f in fmts},
+                shown={f: [c["video_id"] for c in shown if c["format"] == f] for f in fmts})
+            links_out = {"offer": sent["offer"], "state": "asked", "kinds": due, "choices": sent["choices"]}
+    part = {"verified": not gone and not unknown, "as_of": records.now_iso(), "channel_id": channel,
             "title_tokens": distrokid.tokens(title),
             "uploads_read": len(items), "public": public, "scheduled": scheduled, "private": private,
-            "unknown": unknown, "nearby_unmatched": nearby, "recorded_gone": gone or None,
-            "excluded": match.get("excluded") or [], "read_in": made_in(ctx),
+            "unknown": unknown, "lookalikes": lookalikes or None, "nearby_unmatched": nearby,
+            "recorded_gone": gone or None, "excluded": match.get("excluded") or [], "read_in": made_in(ctx),
             # This release's own set as the queue answered it in this read: `exposure` reads what went out
             # from it, together with the channel's reading above.
             "publications": [{**{k: f.get(k) for k in ("id", "role", "state", "out", "video_id", "format", "title")},
                               **({"gone": True} if f.get("video_id") in lost else {})} for f in own_set],
             "questions": {"offer": (asked or {}).get("offer") or a.answers or waiting_on or old_offer,
-                          "open": [c["video_id"] for c in questions]} if questions else None,
-            "confirm": {"offer": (asked or {}).get("offer") or waiting_on,
-                        "open": [c["video_id"] for c in got["confirm"]]} if got["confirm"] else None}
+                          "open": gone} if gone else None,
+            "links": links_out}
     part = {k: v for k, v in part.items() if v is not None}
     if not a.dry_run:
         write_part(ctx, "youtube", part)
-    idea = (release or {}).get("idea")
-    to_record = [publication_argv(c, role, ctx.spec_id, title, destination, idea if isinstance(idea, str) else None)
-                 for c, role in found]
-    said = [] if not to_record else [
-        "run each publication_records entry as `ai-integration record-publication <entry>`, exactly as given; "
-        "PUBLICATION_ITEM_KEY_TAKEN means the set changed meanwhile: scan again, never retry with another role"]
-    if destination_problem:
-        # Not a refusal: the channel's read stands and the scan's claim stays the step's, for the other part.
-        said.append(f"{destination_problem['code']}: nothing is recorded; {destination_problem['error']}")
-    if conflicts:
-        said.append("role_conflicts: each video is this release's, and the set holds its role in an item not yet "
-                    "out; tell the owner to reject or cancel that item in Publishing (or withdraw it, when this "
-                    "step proposed it), then scan again")
-    result = {"youtube": part, "publication_records": to_record, "role_conflicts": conflicts,
-              **({"destination_problem": destination_problem} if destination_problem else {}),
-              "next": "; ".join(said) or None}
+    said = []
+    if links_out and links_out["state"] == "blocked":
+        said.append(f"links {', '.join(links_out['ids'])} of question {links_out['offer']} wait for the owner "
+                    "(a role an item not yet out holds, or no YouTube destination): `cmr.py scan links --offer "
+                    f"{links_out['offer']}` says which; tell him, and go on")
+    elif links_out and links_out["state"] == "pending":
+        said.append(f"the owner answered links question {links_out['offer']}: record his links with `cmr.py scan "
+                    f"links --offer {links_out['offer']}` in this claim, then scan youtube again")
+    elif links_out:
+        said.append(f"links question {links_out['offer']} waits for the owner: in a run a person started, `cmr.py "
+                    f"scan end`, `cmr.py await --offer {links_out['offer']} --per-subject`, then `cmr.py scan "
+                    f"begin` and `cmr.py scan links --offer {links_out['offer']}`")
+    if gone:
+        said.append("a video of this release's set is gone from the channel: the owner's question about it is "
+                    "awaited like any other")
+    result = {"youtube": part, "links": links_out, "next": "; ".join(said) or None}
     if a.dry_run:
         return {"dry_run": True, **result, "questions": part.get("questions")}
     return {**out, **result}
@@ -2457,7 +2761,7 @@ def song_key_words(title: str) -> list[str]:
 
 def recorded_albums(recs: list[dict[str, Any]], spec: str, title: str) -> list[str]:
     """The DistroKid album ids the records give this release: its `release:` record's, and an older
-    `publish:distrokid:<song>` record's whose song is this title (pure: the dry scan too)."""
+    `publish:distrokid:<song>` record's whose song is this title (pure)."""
     found = []
     for e in recs:
         key, data = str(e.get("key") or ""), e.get("data") if isinstance(e.get("data"), dict) else {}
@@ -3512,8 +3816,9 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_legacy_covers)
     s = sub.add_parser("exposure"); s.add_argument("--fresh-for", choices=sorted(exposure.ACTS))
     s.set_defaults(fn=cmd_exposure)
-    s = sub.add_parser("scan"); s.add_argument("part", choices=["begin", "end", "youtube", "distrokid"])
+    s = sub.add_parser("scan"); s.add_argument("part", choices=["begin", "end", "youtube", "distrokid", "links"])
     s.add_argument("--dry-run", action="store_true"); s.add_argument("--answers")
+    s.add_argument("--offer"); s.add_argument("--videos-file")
     s.add_argument("--wait", type=float, default=300); s.add_argument("--poll", type=float, default=5)
     s.add_argument("--profile-template-id"); s.add_argument("--channels-file"); s.add_argument("--uploads-file")
     s.add_argument("--publications-file"); s.add_argument("--records-py"); s.add_argument("--failed", metavar="REASON")
