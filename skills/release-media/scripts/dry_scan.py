@@ -30,24 +30,31 @@ Three oracles, only diffed against:
   - duplicates across releases: one video or one album found for two releases;
   - a hand-written file of facts known elsewhere (`--oracle`).
 And two simulations per row, so the owner's answers and freshness show: "None of these" pressed for the
-listed uploads only, and `check_fresh` for an upload and for the story Shorts.
+listed uploads only, and `check_fresh` for an upload and for the story Shorts. Per row the YouTube part
+reports `would_confirm` (the one public full video put to the owner's one-button confirmation),
+`would_record` (what the real scan records: only that video, `once: confirmed`, since it records nothing
+without a press and no other press is simulated) and `role_conflicts` (as the real scan returns them after
+that press, marked the same way), both at the project's YouTube destination as the real scan picks it
+(`destination_problem` when it cannot).
 
   dry_scan.py --releases releases.json --channels channels.json --uploads uploads.json \
-      --publications-file publications.json --records-dir records/ --mix-stated <N> --profile-channel <profile:channel.channel_id> \
+      --publications-file publications.json --destinations-file destinations.json --records-dir records/ --mix-stated <N> --profile-channel <profile:channel.channel_id> \
       --list-page p1.json [--list-page p2.json …] --artist "<MUSIC_PERFORMER_NAME>" \
       --records-py <youtube-records/scripts/records.py> [--release-media <release-media skill dir>] \
       --out report.json [--release-page <Spec id>=page.json …] [--oracle oracle.json] [--today YYYY-MM-DD] \
       [--recipe-name "<the release recipe's name>"]
 
 publications.json: the step's `ai-integration list-publications` answer, no filter, saved whole
+destinations.json: the step's `ai-integration list-destinations` answer, saved whole
 records/:      publish.json release.json mix.json claim-upload.json youtube.json (this recipe's memory, one
                `query-template-records --key-prefix <prefix> --limit 500` each, claim-upload.json under
                `claim:upload:`: only an upload's claim names a video) and mix-recipe.json (the Mix recipe's
                whole memory, `--limit 500` without a prefix); --mix-stated is the count the briefing's
                "Reads from other processes" line gives for it
 releases.json: [{"spec", "instance_name", "task_one_title" (Task 1's Title row, or null), "audio_seconds",
-                 "subgenre" (Task 2's Subgenre row, else its `audio:<Spec id>:subgenre` record, else null; the
-                 words the real scan gives the matcher to ignore), "release": <release record or null>}];
+                 "subgenre" (required, null when there is none: Generate audio's latest passed summary's
+                 Subgenre row, else its `audio:<Spec id>:subgenre` record's `subgenre`; the words the real scan
+                 gives the matcher to ignore), "release": <release record or null>}];
                  the uploads "nearby" a release centre on its
                  record's date, else its `held_at`, else --today (no field the agent fills)
 oracle.json:   {"<Spec id>": {"full_video": <id>, "distrokid_date": "YYYY-MM-DD", "albumuuid": <id>}}  (optional)
@@ -147,7 +154,8 @@ def box_facts(records: list[dict]) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    for flag in ("--releases", "--channels", "--uploads", "--publications-file", "--records-dir", "--mix-stated",
+    for flag in ("--releases", "--channels", "--uploads", "--publications-file", "--destinations-file",
+                 "--records-dir", "--mix-stated",
                  "--profile-channel", "--artist", "--records-py", "--out"):
         p.add_argument(flag, required=True)
     p.add_argument("--release-media", default=str(Path(__file__).resolve().parent.parent),
@@ -176,6 +184,9 @@ def main() -> int:
         facts_all = cmr.publication_facts(a.records_py, a.publications_file)
     except Refusal as err:
         sys.exit(f"{a.publications_file}: {err}")
+    destinations = json.loads(Path(a.destinations_file).read_text(encoding="utf-8"))
+    if isinstance(destinations, dict) and isinstance(destinations.get("data"), dict):
+        destinations = destinations["data"]
     answer = json.loads(Path(a.publications_file).read_text(encoding="utf-8"))
     body = answer["data"] if isinstance(answer, dict) and isinstance(answer.get("data"), dict) else answer
 
@@ -254,12 +265,18 @@ def main() -> int:
         row: dict = {"spec": spec, "title": {"read_under": title, "instance_name": name, "task_one_title": first,
                                              "record_title": (release or {}).get("title"), "agree": agree}}
         yt_part = None
+        # The real scan gives the matcher Task 2's Subgenre row, else its subgenre record; a row that does not
+        # say would be matched otherwise, so it is refused, never read as "none".
+        if "subgenre" not in r:
+            sys.exit(f"{spec}: releases.json gives no subgenre (Generate audio's Subgenre row, else its "
+                     "audio:<Spec id>:subgenre record, else null)")
+        subgenre = cmr.usable_subgenre(r["subgenre"])
         if yt_ok:
             match = run([sys.executable, a.records_py, "match-uploads", "--title", title, "--audio-seconds",
                          str(r["audio_seconds"]), "--release", spec, "--uploads-file", a.uploads,
                          "--publications-file", str(reached_by(spec)),
                          "--records-file", str(records_file), "--performer", a.artist,
-                         *(["--ignore", r["subgenre"]] if r.get("subgenre") else [])])
+                         *(["--ignore", subgenre] if subgenre else [])])
             if match.get("ok") is False:
                 row["youtube"] = {"error": match.get("code"), "detail": match.get("error")}
             else:
@@ -279,6 +296,17 @@ def main() -> int:
                 # As the real scan: a video this release's set holds that YouTube no longer has on the
                 # channel is the owner's question about this release, which stays not verified.
                 gone = [v for v in lost if spec in by_video.get(v, set())]
+                confirm_ids = {c["video_id"] for c in got["confirm"]}
+                would = got["to_record"] + cmr.confirmed_records(got)
+                # As the real scan: the destination first, then the roles at it alone.
+                destination, destination_problem = None, None
+                if would:
+                    try:
+                        destination = cmr.pick_youtube_destination(destinations, own_set)
+                    except Refusal as err:
+                        destination_problem = {"code": err.code, "error": str(err)}
+                roles, conflicts = cmr.record_roles(
+                    would, [f for f in own_set if f.get("destination_id") == destination]) if destination else ([], [])
                 yt_part = {"verified": not got["questions"] and not got["unknown"] and not gone, "as_of": now,
                            "public": got["public"], "scheduled": got["scheduled"]}
                 if gone:
@@ -292,10 +320,16 @@ def main() -> int:
                                                   **{k: c[k] for k in ("same_title_release", "extra_words")
                                       if c.get(k)}} for c in got["questions"]],
                     # What the step would put to the owner as the one public full video, and what it would
-                    # hand to the queue with `record-publication` once he says so, as which role.
+                    # hand to the queue with `record-publication` once he confirms it, as which role; a role
+                    # an item not yet out at the same destination holds is the real scan's conflict then. No
+                    # other press is simulated, and the real scan records nothing without one.
                     "would_confirm": [c["video_id"] for c in got["confirm"]],
-                    "would_record": [{"video_id": c["video_id"], "role": role, "format": c["format"]}
-                                     for c, role in cmr.record_roles(got["to_record"], own_set)[0]],
+                    "would_record": [{"video_id": c["video_id"], "role": role, "format": c["format"],
+                                      **({"once": "confirmed"} if c["video_id"] in confirm_ids else {})}
+                                     for c, role in roles],
+                    "role_conflicts": [{**x, **({"once": "confirmed"} if x["video_id"] in confirm_ids else {})}
+                                       for x in conflicts],
+                    **({"destination_problem": destination_problem} if destination_problem else {}),
                     "nearby_unmatched": [v["video_id"] for v in got["nearby_unmatched"]],
                     "formats": {v["video_id"]: v.get("format") for v in got["public"] + got["scheduled"]},
                     "excluded": [e["video_id"] for e in match.get("excluded") or []]}

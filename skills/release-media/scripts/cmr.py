@@ -1278,7 +1278,12 @@ def release_subgenre(ctx: RunContext) -> str | None:
     if found is None:
         data = (memory.get(ctx, f"audio:{ctx.spec_id}:subgenre") or {}).get("data") or {}
         found = data.get("subgenre") if isinstance(data.get("subgenre"), str) else None
-    return found if found and distrokid.tokens(found) else None
+    return usable_subgenre(found)
+
+
+def usable_subgenre(found: Any) -> str | None:
+    """A subgenre the matcher can ignore, or None: one without words would ignore nothing (pure: the dry scan too)."""
+    return found if isinstance(found, str) and found and distrokid.tokens(found) else None
 
 
 def title_answer(ctx: RunContext, candidates: list[str]) -> str | None:
@@ -1978,6 +1983,13 @@ def record_roles(to_record: list[dict[str, Any]], own_set: list[dict[str, Any]]
     return found, conflicts
 
 
+def confirmed_records(got: dict[str, Any]) -> list[dict[str, Any]]:
+    """What `classify_youtube` puts to the owner to confirm, in `to_record`'s shape: what a press records."""
+    # As `classify_youtube`'s is-song branch: the matcher's format, and nothing of a length not yet stated.
+    return [{"video_id": c["video_id"], "title": c.get("title"), "format": c.get("format"), "story": c.get("story"),
+             "duration_s": c.get("duration_s")} for c in got["confirm"] if c.get("duration_s") is not None]
+
+
 def publication_argv(c: dict[str, Any], role: str, spec: str, label: str, destination: str,
                      idea: str | None) -> list[str]:
     """The flags of one `ai-integration record-publication`: a video already out that the queue does not hold."""
@@ -1992,7 +2004,11 @@ def youtube_destination(own_set: list[dict[str, Any]]) -> str:
     several, the one this release's set already uses (a paused one still takes a record: it acts on
     nothing)."""
     from release_media.proc import platform
-    data = platform(["list-destinations"]) or {}
+    return pick_youtube_destination(platform(["list-destinations"]) or {}, own_set)
+
+
+def pick_youtube_destination(data: dict[str, Any], own_set: list[dict[str, Any]]) -> str:
+    """`youtube_destination` over a `list-destinations` answer already read (pure: the dry scan too)."""
     found = [d for d in data.get("destinations") or [] if isinstance(d, dict) and d.get("platform") == "youtube"]
     if not found:
         raise Refusal("DESTINATION_MISSING", "the project has no YouTube destination, so a video already out cannot "
