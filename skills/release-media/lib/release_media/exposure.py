@@ -1,4 +1,4 @@
-"""Is a release out? One answer for every step, from the platforms' reads and the records (CONTRACT.md).
+"""Is a release out? One answer for every step, from the platforms' reads and the publications (CONTRACT.md).
 
 Out is any public video, any scheduled video, or any listing on the distributor, whatever its state.
 Not out needs both platforms read and showing nothing; anything less is "not verified", which refuses
@@ -31,16 +31,23 @@ MUST_READ = {"upload": ("youtube",), "story-shorts": ("youtube",), "submit": ("d
 # The steps that hold each platform's access (the recipe's step access), named when a part is missing.
 READERS = {"youtube": "Create cover images, Create music story shorts or Distribute video to YouTube",
            "distrokid": "Create cover images, Create text content, Create music story shorts, Distribute video "
-                        "to YouTube or Distribute single to DistroKid"}
+                        "to YouTube, Distribute single to DistroKid or Propose story shorts"}
 
 
 def _listed(state: Any) -> bool:
     return state in LISTED
 
 
-def compute(scan: dict[str, Any] | None, publishes: list[dict[str, Any]], release: dict[str, Any] | None, *,
+# Where a publication is, as youtube-records' `publications` reads it (its `out`), that says nothing either
+# way: the worker is acting on it, or its outcome is unknown. Never read as not out (its contract, rule 19).
+UNCERTAIN = ("in_flight", "unknown")
+
+
+def compute(scan: dict[str, Any] | None, publications: list[dict[str, Any]], release: dict[str, Any] | None, *,
             run_started: str | None = None, fresh_for: str | None = None, title: str | None = None) -> dict[str, Any]:
-    """`title`: the bound title (cmr.py `release_title`); without it, the release record's."""
+    """`publications`: this release's own set, as youtube-records' `publications` facts (`video_id`, `role`,
+    `format`, `out`, …), read with the channel's part. `title`: the bound title (cmr.py `release_title`);
+    without it, the release record's."""
     scan = scan or {}
     yt = scan.get("youtube") if isinstance(scan.get("youtube"), dict) else None
     dk = scan.get("distrokid") if isinstance(scan.get("distrokid"), dict) else None
@@ -61,13 +68,14 @@ def compute(scan: dict[str, Any] | None, publishes: list[dict[str, Any]], releas
               f"this release's title {title!r}: read it again", "as_of": dk.get("as_of")}
         dk_ok = False
 
-    # A record of this release that names a video `long` wins over the channel's reading of it. A scan made
-    # before the matcher read the formats this way (release-media 465199c and earlier) holds a two-minute
-    # song's full video as a Short, and the channel's entry, listed first, hid the record's: a public song
-    # read as having no full video. A record only ever makes a video long: a `short` one may be that older
-    # scan's own guess, written for an owner's "is the song". The scans already written stay until a step
-    # reads the channel again, which is why this holds here and not only in the matcher.
-    recorded = {p["video_id"]: "long" for p in publishes if p.get("video_id") and p.get("format") == "long"}
+    # The format this release's set holds a video as, `long`, wins over the channel's reading of it: a
+    # short song's full video runs under YouTube's 180-second Short limit, and a scan that read it as a
+    # Short made a public song read as having no full video. An item only ever makes a video long: a
+    # `short` one may be a scan's own answer recorded for an owner's "is the song".
+    # An item whose video YouTube no longer has on the channel (the scan's `gone`) puts nothing out, whatever
+    # the queue last recorded of it.
+    publications = [f for f in publications if not f.get("gone")]
+    recorded = {f["video_id"]: "long" for f in publications if f.get("video_id") and f.get("format") == "long"}
 
     def entry(v: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
         got = {k: v.get(k) for k in keys if k in v}
@@ -75,15 +83,28 @@ def compute(scan: dict[str, Any] | None, publishes: list[dict[str, Any]], releas
             got["format"] = recorded[v["video_id"]]
         return got
 
+    # An item the queue holds public or scheduled is out, as the publication says (a handed-off one is
+    # scheduled, a published one public by the visibility it records). One whose visibility was never
+    # recorded (imported or scanned: `on_platform`) is the channel's to place, and is in its part already.
+    held_public = [{"video_id": f.get("video_id"), "format": f.get("format"), "title": f.get("title"),
+                    "role": f.get("role")} for f in publications if f.get("out") == "public"]
+    held_scheduled = [{"video_id": f.get("video_id"), "format": f.get("format"), "title": f.get("title"),
+                       "role": f.get("role")} for f in publications if f.get("out") == "scheduled"]
     public: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for p in [*((yt or {}).get("public") or []), *publishes]:
+    for p in [*((yt or {}).get("public") or []), *held_public]:
         vid = p.get("video_id")
         if vid and vid not in seen:
             seen.add(vid)
-            public.append(entry(p, ("video_id", "format", "published_at", "title", "story")))
-    scheduled = [entry(s, ("video_id", "publish_at", "title", "format", "story"))
-                 for s in (yt or {}).get("scheduled") or []]
+            public.append(entry(p, ("video_id", "format", "published_at", "title", "story", "role")))
+    scheduled: list[dict[str, Any]] = []
+    for s in [*((yt or {}).get("scheduled") or []), *held_scheduled]:
+        vid = s.get("video_id")
+        if vid is None or vid not in seen:
+            seen.add(vid)
+            scheduled.append(entry(s, ("video_id", "publish_at", "title", "format", "story", "role")))
+    uncertain = [{k: f.get(k) for k in ("id", "role", "state", "out", "video_id")}
+                 for f in publications if f.get("out") in UNCERTAIN]
 
     if dk_ok:
         distrokid = {k: dk.get(k) for k in ("state", "release_date", "albumuuid", "upc", "isrc", "stores", "as_of")
@@ -97,14 +118,15 @@ def compute(scan: dict[str, Any] | None, publishes: list[dict[str, Any]], releas
 
     if public or scheduled or _listed(distrokid.get("state")):
         out: Any = True
-    elif yt_ok and dk_ok:
+    elif yt_ok and dk_ok and not uncertain:
         out = False
     else:
         out = "not verified"
 
     answer = {"verified": {"youtube": yt_ok, "distrokid": dk_ok,
                            "as_of": {"youtube": (yt or {}).get("as_of"), "distrokid": (dk or {}).get("as_of")}},
-              "public": public, "scheduled": scheduled, "distrokid": distrokid, "out": out}
+              "public": public, "scheduled": scheduled, "distrokid": distrokid, "out": out,
+              **({"uncertain": uncertain} if uncertain else {})}
     if fresh_for is not None:
         check_fresh(answer, fresh_for, run_started)
     return answer

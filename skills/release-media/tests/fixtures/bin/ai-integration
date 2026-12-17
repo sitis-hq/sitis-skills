@@ -188,6 +188,11 @@ elif cmd in ("claim-intent", "intent-status", "commit-intent", "fail-intent"):
     intents[key] = {**cur, "status": "committed" if cmd == "commit-intent" else "failed"}
     save("intents.json", intents)
     ok(intents[key])
+elif cmd == "list-destinations":
+    # The project's destinations as the real read gives them; a test names them in `destinations.json`.
+    log("destinations-calls.jsonl", args)
+    ok({"destinations": load("destinations.json", [
+        {"id": "d0d0d0d0-0000-4000-8000-00000000000a", "platform": "youtube", "label": "Channel", "paused": True}])})
 elif cmd in ("ensure-session", "request-browser-login"):
     log("sessions.jsonl", args)
     if load("session-refused.json", False) and cmd == "ensure-session":

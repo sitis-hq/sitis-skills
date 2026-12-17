@@ -2,11 +2,16 @@
 """The dry scan: every release of one project read against one read of the channel and of DistroKid.
 
 It ships with release-media, so the step that runs it on the box has it at the pinned commit. This script
-writes only its own report. It runs youtube-records' `match-uploads` (pure, over files) and,
+writes only its own report. It runs youtube-records' `match-uploads` and `publications` (pure, over files) and,
 imported from release-media's own `cmr.py` and library, the code a real scan writes with: the uploads
 check (`check_uploads`), the same-title rule (`ask_same_title`), the channel's part (`classify_youtube`),
 the distributor's list, match and page (`distrokid`), the held-entry rule (`held_elsewhere`),
-`exposure.compute` and `check_fresh`, and the release write (`release_argv`). The step that runs it is
+`exposure.compute` and `check_fresh`, the roles a video already out would be recorded under
+(`record_roles`), and the release write (`release_argv`). What went out is read from the publications
+(ADR-689), the step's unfiltered `list-publications` answer: its own and the sets of the recipes it reads,
+so every release's set. Each release's match is given what a scan of that release reaches, its own set and
+the sets that are not a release's (the Mix's, a refresh's), never a sibling release's; no `publish:` record
+decides anything, and they stay only as an oracle. The step that runs it is
 read-only on trust: it declares only the YouTube token and the DistroKid session (no generation key), its
 instruction confines DistroKid to My Music and the release pages, and it hands over the text of every
 page it read as a run artifact.
@@ -18,7 +23,7 @@ title must equal; a row where they differ is reported in `title_diffs`, the owne
 run. The records come from the box too, one file per prefix, each whole (a file of 500 rows, the platform's most in one read, is refused as cut).
 
 Three oracles, only diffed against:
-  - the facts the box's records establish (`box_facts`): every publish record, every listing a release
+  - the facts the box's records establish (`box_facts`, never an input of the scan): every publish record, every listing a release
     record names, every mix's video, the 13 older `publish:distrokid:<song>` records (listed, with their
     store date; a song key drops a title's apostrophes) and the 7 older `youtube:<Spec id>:<format>`
     rows that name a video (scheduled or public);
@@ -28,12 +33,13 @@ And two simulations per row, so the owner's answers and freshness show: "None of
 listed uploads only, and `check_fresh` for an upload and for the story Shorts.
 
   dry_scan.py --releases releases.json --channels channels.json --uploads uploads.json \
-      --records-dir records/ --mix-stated <N> --profile-channel <profile:channel.channel_id> \
+      --publications-file publications.json --records-dir records/ --mix-stated <N> --profile-channel <profile:channel.channel_id> \
       --list-page p1.json [--list-page p2.json …] --artist "<MUSIC_PERFORMER_NAME>" \
       --records-py <youtube-records/scripts/records.py> [--release-media <release-media skill dir>] \
       --out report.json [--release-page <Spec id>=page.json …] [--oracle oracle.json] [--today YYYY-MM-DD] \
       [--recipe-name "<the release recipe's name>"]
 
+publications.json: the step's `ai-integration list-publications` answer, no filter, saved whole
 records/:      publish.json release.json mix.json claim-upload.json youtube.json (this recipe's memory, one
                `query-template-records --key-prefix <prefix> --limit 500` each, claim-upload.json under
                `claim:upload:`: only an upload's claim names a video) and mix-recipe.json (the Mix recipe's
@@ -141,8 +147,8 @@ def box_facts(records: list[dict]) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    for flag in ("--releases", "--channels", "--uploads", "--records-dir", "--mix-stated", "--profile-channel",
-                 "--artist", "--records-py", "--out"):
+    for flag in ("--releases", "--channels", "--uploads", "--publications-file", "--records-dir", "--mix-stated",
+                 "--profile-channel", "--artist", "--records-py", "--out"):
         p.add_argument(flag, required=True)
     p.add_argument("--release-media", default=str(Path(__file__).resolve().parent.parent),
                    help="the release-media skill (default: the one this script ships in)")
@@ -166,6 +172,20 @@ def main() -> int:
     records_file = Path(a.out).with_name("match-records.json")
     records_file.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
     release_records = [e["data"] for e in own if e["key"].startswith("release:") and isinstance(e.get("data"), dict)]
+    try:
+        facts_all = cmr.publication_facts(a.records_py, a.publications_file)
+    except Refusal as err:
+        sys.exit(f"{a.publications_file}: {err}")
+    answer = json.loads(Path(a.publications_file).read_text(encoding="utf-8"))
+    body = answer["data"] if isinstance(answer, dict) and isinstance(answer.get("data"), dict) else answer
+
+    def reached_by(spec: str) -> Path:
+        """The publications a scan of this release reaches: its own set and every set that is not a release's."""
+        path = Path(a.out).with_name(f"publications-{spec}.json")
+        items = [i for i in body["publications"] if not str(i.get("setKey") or "").startswith("release:")
+                 or i.get("setKey") == f"release:{spec}"]
+        path.write_text(json.dumps({"publications": items}, ensure_ascii=False), encoding="utf-8")
+        return path
 
     releases = json.loads(Path(a.releases).read_text(encoding="utf-8"))
     uploads = json.loads(Path(a.uploads).read_text(encoding="utf-8"))
@@ -178,9 +198,16 @@ def main() -> int:
 
     mine = (channels.get("channels") or [{}])[0]
     lost: list[str] = []
-    by_video = cmr.video_releases(own)
+    # As the real scan: what a release's set holds on the platform must be on the list too, and only that
+    # is asked about when YouTube no longer has it.
+    on_platform = [(str(f["video_id"]), f["spec"]) for f in facts_all if f.get("set_kind") == "release"
+                   and f.get("video_id") and f.get("out") in cmr.ON_PLATFORM]
+    by_video: dict[str, set[str]] = {}
+    for vid, spec in on_platform:
+        by_video.setdefault(vid, set()).add(spec)
     try:
-        lost = cmr.check_uploads(uploads, mine, a.profile_channel, cmr.recorded_video_ids(own))
+        lost = cmr.check_uploads(uploads, mine, a.profile_channel,
+                                 list(dict.fromkeys(cmr.recorded_video_ids(own) + [v for v, _ in on_platform])))
         report["channel"] = {"ok": True, "channel_id": mine.get("channel_id"), "stated": mine.get("videos"),
                              "items": len(uploads.get("items") or []), "videos": len(uploads.get("videos") or []), "truncated": uploads.get("truncated")}
         yt_ok = True
@@ -221,14 +248,16 @@ def main() -> int:
         if not agree:
             title_diffs.append({"spec": spec, "instance_name": name, "task_one_title": first,
                                 "record_title": (release or {}).get("title")})
-        publishes = [e["data"] for e in records if str(e.get("key", "")).startswith("publish:")
-                     and isinstance(e.get("data"), dict) and e["data"].get("release") == spec]
+        # As the real scan's part: an item whose video YouTube no longer has puts nothing out.
+        own_set = [{**f, **({"gone": True} if f.get("video_id") in lost else {})} for f in facts_all
+                   if f.get("set_kind") == "release" and f.get("spec") == spec]
         row: dict = {"spec": spec, "title": {"read_under": title, "instance_name": name, "task_one_title": first,
                                              "record_title": (release or {}).get("title"), "agree": agree}}
         yt_part = None
         if yt_ok:
             match = run([sys.executable, a.records_py, "match-uploads", "--title", title, "--audio-seconds",
                          str(r["audio_seconds"]), "--release", spec, "--uploads-file", a.uploads,
+                         "--publications-file", str(reached_by(spec)),
                          "--records-file", str(records_file), "--performer", a.artist,
                          *(["--ignore", r["subgenre"]] if r.get("subgenre") else [])])
             if match.get("ok") is False:
@@ -247,7 +276,7 @@ def main() -> int:
                     got = None
                     row["youtube"] = {"error": err.code, "detail": str(err)}
             if match.get("ok") is not False and got is not None:
-                # As the real scan: a video this release's records name that YouTube no longer has on the
+                # As the real scan: a video this release's set holds that YouTube no longer has on the
                 # channel is the owner's question about this release, which stays not verified.
                 gone = [v for v in lost if spec in by_video.get(v, set())]
                 yt_part = {"verified": not got["questions"] and not got["unknown"] and not gone, "as_of": now,
@@ -260,9 +289,13 @@ def main() -> int:
                     "private": [v["video_id"] for v in got["private"]],
                     "unknown": [v["video_id"] for v in got["unknown"]],
                     "questions": [{"video_id": c["video_id"], "class": c.get("class"), "title": c.get("title"),
-                                   **{k: c[k] for k in ("owned_by_unattributed", "same_title_release", "extra_words")
+                                                  **{k: c[k] for k in ("same_title_release", "extra_words")
                                       if c.get(k)}} for c in got["questions"]],
-                    "would_write": got["writes"],
+                    # What the step would put to the owner as the one public full video, and what it would
+                    # hand to the queue with `record-publication` once he says so, as which role.
+                    "would_confirm": [c["video_id"] for c in got["confirm"]],
+                    "would_record": [{"video_id": c["video_id"], "role": role, "format": c["format"]}
+                                     for c, role in cmr.record_roles(got["to_record"], own_set)[0]],
                     "nearby_unmatched": [v["video_id"] for v in got["nearby_unmatched"]],
                     "formats": {v["video_id"]: v.get("format") for v in got["public"] + got["scheduled"]},
                     "excluded": [e["video_id"] for e in match.get("excluded") or []]}
@@ -322,7 +355,7 @@ def main() -> int:
         scan = {k: v for k, v in (("youtube", yt_part), ("distrokid", dk_part)) if v}
         if yt_part is not None:
             yt_part["title_tokens"] = distrokid.tokens(title)
-        exp = exposure.compute(scan, publishes, release, title=title)
+        exp = exposure.compute(scan, own_set, release, title=title)
         row["out"] = exp["out"]
         if exp["out"] is False and dk_part.get("state") == "absent":
             # The one answer that would let an act through: the owner confirms it against My Music.
@@ -330,7 +363,7 @@ def main() -> int:
         row["fresh_for"] = {}
         for act in ("upload", "story-shorts", "submit"):
             try:
-                ans = exposure.compute(scan, publishes, release, run_started=run_started, title=title)
+                ans = exposure.compute(scan, own_set, release, run_started=run_started, title=title)
                 exposure.check_fresh(ans, act, run_started)
                 # The act's own decision: upload or not (only the full video stops it), submit, ask or listed.
                 row["fresh_for"][act] = ans.get(act, "allowed")
@@ -399,7 +432,7 @@ def main() -> int:
     for row in rows:
         yt = row.get("youtube") or {}
         vids = set(yt.get("public", []) + yt.get("scheduled", []) + [q["video_id"] for q in yt.get("questions", [])]
-                   + [w[w.index("--video-id") + 1] for w in yt.get("would_write", [])])
+                   + [w["video_id"] for w in yt.get("would_record", [])] + yt.get("would_confirm", []))
         for vid in vids:
             seen_video.setdefault(vid, []).append(row["spec"])
         albums = set((row.get("distrokid_match") or {}).get("candidates") or [])

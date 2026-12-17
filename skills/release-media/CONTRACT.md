@@ -206,31 +206,57 @@ is `not verified`, or a question to the owner.
   public rows as the channel's own count (`videos` in `channels --mine`, which counts only its public
   ones); anything else is `UPLOADS_TRUNCATED`. YouTube's uploads playlist skips a video at a page
   boundary however it is paged, so `uploads` completes a short list with the owner's own search
-  (`search.list` with `forMine`, each added id confirmed by `videos.list`). Every video the recipe's own
-  records name (`publish:`, `youtube:`, `claim:upload:`) must be in the list: one missing is
+  (`search.list` with `forMine`, each added id confirmed by `videos.list`). Every video this release's
+  publication set holds on the platform, and every one the recipe's older records name (`publish:`,
+  `youtube:`, `claim:upload:`, kept only for this check: they decide nothing else), must be in the list: one missing is
   `UPLOADS_RECORDED_MISSING`, and the list is read again with `--require-ids <the ids>`, which asks for
-  them by id. One YouTube then confirms it does not have on this channel (`videos.list` answers nothing,
-  or another channel's) is asked about, the release its record names only (`video-gone`: read it from
-  the channel as it is now): that release stays not verified until the owner answers, and every other
-  release is read as usual. An id `videos.list` could not answer about fails the uploads read. The tool runs
+  them by id. One of the set's that YouTube then confirms it does not have on this channel (`videos.list`
+  answers nothing, or another channel's) is asked about, that release only (`video-gone`: read it from
+  the channel as it is now; the queue's item stays until the owner cancels it in Publishing, and puts
+  nothing out: the part marks it `gone`): that release stays not verified until the owner answers, and
+  every other release is read as usual. An older record's video YouTube no longer has is no question. An id `videos.list` could not answer about fails the uploads read. The tool runs
   youtube-records' `match-uploads` itself: the release's bound title (below), the song's own length (the approved audio's record, or the latest passed audio
-  run's file, measured) and every record that can own a video, this recipe's (`publish:`, `release:`,
-  `mix:`, `claim:upload:`, `youtube:`; of the claims only an upload's names a video, and the scans' own
-  claims, which the platform keeps for good, would reach the read's limit) and the Mix recipe's whole memory (its id and record count are the
+  run's file, measured), the publications (`--publications-file`: the step's unfiltered
+  `list-publications` answer, this recipe's sets and those of the recipes it reads; ADR-689) and the
+  records the matcher still reads, this recipe's (`release:`, `mix:`, `publish:`, `youtube:`,
+  `claim:upload:`; of the claims only an upload's, the scans' own claims, which the platform keeps for
+  good, would reach the read's limit) and the Mix recipe's whole memory (its id and record count are the
   briefing's "Reads from other processes" line). The platform's read has no paging: 500 rows, its most,
-  is `RECORDS_CUT`, and fewer Mix records than the briefing states too. A title with words beyond the
-  song's is asked; with another release of the same title, every unrecorded upload is asked. A
-  full-length upload is recorded without asking only when it is the one public full-length video of the
-  song in total; a second one, an upload a record names without a release, and a mix-length one go to
-  the owner. The matcher drops the channel's noise words only beside the title (a bracket, a tag, a
+  is `RECORDS_CUT`, and fewer Mix records than the briefing states too. A video an item of this
+  release's set (`release:<spec>`) names is the release's, whatever the item's state; one another set
+  holds is that set's (`excluded`, `owned_by: publication:<set>:<role>`). The publications decide what
+  went out (youtube-records' rule 17): a handed-off item is scheduled, a published one has the
+  visibility it records, and an imported or scanned one (`on_platform`) and one the queue still holds
+  take the channel's reading; of the queue's and the channel's reading, the one further out stands
+  (public, then scheduled, then private or unlisted). The part keeps this release's set as
+  read (`publications`: id, role, state, out, video, format, title) for `exposure`. A title with words
+  beyond the song's is asked; with another release of the same title, every upload no set holds is
+  asked. A full-length upload is taken for the release's without asking only when it is the one public
+  full-length video of the song in total: it is out at once, and put to the owner with one button
+  (`confirm`; Create Music Release's Requirement 16.4) before it is recorded; a "None of these" in the
+  same question never answers it. A second one and a
+  mix-length one go to the owner. The matcher drops the channel's noise words only beside the title (a bracket, a tag, a
   segment after a separator): "Love Story" is asked for "Love". The release's subgenre (Task 2's
   Subgenre row, else its `audio:<Spec id>:subgenre` record) is given to it to ignore, so the recipe's
   own titles, `Artist – Song (format) SubGenre`, are the song's. Each upload's format, long or short, is
   the matcher's: measured against the song's length (from 80 % of it, or over 180 s, it is long), never
   YouTube's 180-second Short limit alone, under which a two-minute song's full video falls, and long
-  whenever a record of this release says so; a record's `short` stands only for an upload of unknown length. In "is it out" a
-  record's `long` wins over a scan's reading of the same video, and an upload of unknown length counts as
-  long but is not written as a record. An upload whose status was not
+  whenever an item of this release's set says so; an item's `short` stands only for an upload of unknown length. In "is it out" an
+  item's `long` wins over a scan's reading of the same video, and an upload of unknown length counts as
+  long but is never recorded.
+  An upload the owner said is the song's (or confirmed as its full video) and the set does not hold is
+  returned in `publication_records`: the flags of `ai-integration record-publication` (`--set-key
+  release:<spec> --label <title> --origin scan --outcome verified --destination-id <the project's YouTube
+  destination> --role <role> --format <format> [--idea <the release's>] --platform-id <id> --platform-url
+  <its watch URL>`), which the step runs exactly as given. The role: `full-16x9` for a long upload,
+  `story-a` then `story-b` for one the matcher reads as a story Short, `preview-9x16` for a Short of up
+  to 45 s, else `short-9x16`. Roles are counted at the destination recorded to (the queue keeps one live item per destination
+  and role). A role an item already out holds takes its next number (`full-16x9-2`; ADR-814); one an item not yet out holds (proposed, approved, acting, unknown) is a conflict
+  (`role_conflicts`), never a number, since that item would go out as a second copy: the owner rejects
+  or cancels it in Publishing and the next scan records the video. The destination is the project's one
+  YouTube destination (`list-destinations`), or of several the one the set already uses; without one
+  nothing is recorded and the answer names the problem (`destination_problem`: `DESTINATION_MISSING`,
+  `DESTINATION_AMBIGUOUS`), while the part and the scan's claim stand. An upload whose status was not
   read leaves the part unverified. Public uploads within 60 days of the release that did not match are
   kept (`nearby_unmatched`) for the owner's check before covers are offered on a release not out.
 - **The distributor.** From every page of My Music and the release's own page. My Music states no count
@@ -303,16 +329,21 @@ is `not verified`, or a question to the owner.
   a submission the distributor even when a video is public: only the distributor says whether the song
   is on it. A submission's answer is the distributor's state (`submit`: `listed`, `ask` when the song is
   absent there but out on the channel, or `submit`); an upload's is whether this release's full video is
-  public or scheduled (`upload`: `full-out` or `upload`), never `out` as a whole.
+  public or scheduled (`upload`: `full-out` or `upload`), never `out` as a whole. What went out on
+  YouTube is the channel's reading and this release's set as the same scan read it; no `publish:` record
+  decides it. An item of the set the queue is acting on, or whose outcome is unknown, means the release
+  is never read as not out (`not verified` unless something else is out; `uncertain` names their roles);
+  a channel's part read before the scan read the publications is not verified.
   The owner's "one of the listed videos is the song" makes the release out for every act.
   Timestamps are compared as instants, whatever their form. The run's id and start are the platform's
   own lines in `current-task.md` (`Run id`, `Run started at`, UTC with Z; ADR-666). A briefing without them
   comes from an older worker: every command that needs the run refuses `RUN_START_MISSING`.
 
-The release and publish kinds are youtube-records' (its rule 17): the scan never writes them, it
-returns the exact youtube-records arguments, and the step runs them. The distributor's date wins over
-a held or committed one, the earlier date going to `moves`; a song live on the distributor is released
-without a publish record. `ensure-release` proposes a date only on a distributor read made in this run
+The release kind is youtube-records'; the publications are the queue's (ADR-689): the scan writes
+neither, it returns the exact arguments (youtube-records' for the release, `record-publication`'s for
+a video already out), and the step runs them. The distributor's date wins over a held or committed one,
+the earlier date going to `moves`; a song live on the distributor is released without any record of a
+video. `ensure-release` proposes a date only on a distributor read made in this run
 under the release's title. A dropped release the distributor lists is recorded committed, and the note
 says so. Nothing changed is `keep`.
 

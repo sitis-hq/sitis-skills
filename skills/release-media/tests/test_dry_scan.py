@@ -44,22 +44,30 @@ class DryScan(unittest.TestCase):
         (self.dir / "channels.json").write_text(json.dumps({"channels": [{"channel_id": CHANNEL, "videos": 0}]}))
         (self.dir / "uploads.json").write_text(json.dumps({"channel_id": CHANNEL, "items": [], "videos": [],
                                                            "truncated": False}))
+        self.publications([])
         self.releases([{"spec": S1, "instance_name": "Night Bus", "task_one_title": "Night Bus", "audio_seconds": 200,
                         "release": None},
                        {"spec": S2, "instance_name": "Glass Harbor", "task_one_title": "Paper Moon",
                         "audio_seconds": 200, "release": None}])
 
+    def publications(self, items: list) -> None:
+        """The dry-scan step's unfiltered `list-publications` answer: its own and the recipes it reads."""
+        (self.dir / "publications.json").write_text(json.dumps({"success": True, "data": {"publications": items}}))
+
     def releases(self, items: list) -> None:
         (self.dir / "releases.json").write_text(json.dumps(items))
 
-    def scan(self, page: dict, *extra: str) -> dict:
+    def scan(self, page: dict, *extra: str, publications: bool = True) -> dict:
         (self.dir / "p1.json").write_text(json.dumps(page))
         argv = [sys.executable, str(SKILL / "scripts" / "dry_scan.py"), "--releases", "releases.json",
-                "--channels", "channels.json", "--uploads", "uploads.json", "--records-dir", "records",
+                "--channels", "channels.json", "--uploads", "uploads.json",
+                *(["--publications-file", "publications.json"] if publications else []), "--records-dir", "records",
                 "--mix-stated", "0", "--profile-channel", CHANNEL, "--list-page", "p1.json", "--artist", ARTIST,
                 "--records-py", str(RECORDS_PY), "--out", "report.json", *extra]
         p = subprocess.run(argv, cwd=self.dir, capture_output=True, text=True, timeout=120,
                            env={**os.environ, "STUB_STATE": str(self.dir / "state")})
+        if not publications:
+            return {"exit": p.returncode, "stderr": p.stderr}
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         return json.loads((self.dir / "report.json").read_text())
 
@@ -159,6 +167,37 @@ class DryScan(unittest.TestCase):
     def test_a_refused_match_is_that_rows_error_not_the_whole_dry_scans(self):
         row = self.by_spec(self.short_song("long", drop_format=True))[S1]
         self.assertEqual(row["youtube"]["error"], "MATCH_FAILED")
+
+    # No run writes a `publish:` record any more (ADR-689): the dry scan reads what went out from the
+    # publications its step reaches, as the real scan does, and gives them to every match.
+    def test_the_publications_are_given_to_every_match_and_decide_what_is_out(self):
+        vid = "aaaaaaaaaa1"
+        video = {"video_id": vid, "title": "Night Bus", "privacy": "public", "published_at": "2026-10-10T14:00:00Z",
+                 "duration_s": 199}
+        (self.dir / "channels.json").write_text(json.dumps({"channels": [{"channel_id": CHANNEL, "videos": 1}]}))
+        (self.dir / "uploads.json").write_text(json.dumps({"channel_id": CHANNEL, "items": [video], "videos": [video],
+                                                           "truncated": False}))
+        self.publications([{"id": "p1", "setKey": f"release:{S1}", "destinationId": "d", "role": "full-16x9",
+                            "state": "published", "visibility": "public", "metadata": {"title": "Night Bus"},
+                            "source": {"idea": None, "plan": None, "format": "long"},
+                            "platformRef": {"id": vid, "url": None}}])
+        (self.dir / "state" / "match.json").write_text(json.dumps({"candidates": [{
+            "video_id": vid, "title": "Night Bus", "duration_s": 199, "class": "full", "status": "public",
+            "published_at": "2026-10-10T14:00:00Z", "story": False, "recorded": None, "format": "long",
+            "format_from": "length"}]}))
+        report = self.scan(self.page(EXPANDED))
+        # Each release's match is given what a scan of it reaches: its own set, never a sibling release's.
+        calls = [json.loads(x) for x in (self.dir / "state" / "match-calls.jsonl").read_text().splitlines()]
+        given = {c["argv"][c["argv"].index("--release") + 1]: c["publications"] for c in calls}
+        self.assertEqual(given, {S1: [f"release:{S1}"], S2: []})
+        rows = self.by_spec(report)
+        self.assertEqual((rows[S1]["fresh_for"]["upload"], rows[S1]["youtube"]["would_record"]), ("full-out", []))
+        self.assertEqual(rows[S1]["youtube"]["public"], [vid])
+
+    def test_without_the_publications_it_stops(self):
+        got = self.scan(self.page(EXPANDED), publications=False)
+        self.assertNotEqual(got["exit"], 0)
+        self.assertIn("--publications-file", got["stderr"])
 
     def test_it_ships_with_the_skill(self):
         self.assertTrue((SKILL / "scripts" / "dry_scan.py").is_file())

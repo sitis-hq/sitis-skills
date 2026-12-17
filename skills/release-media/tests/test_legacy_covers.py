@@ -53,7 +53,7 @@ def legacy(r: Run, files: dict[str, tuple[int, int]], *, model: str | None = "na
 def scanned(r: Run, *, public: list | None = None, scheduled: list | None = None, dk: str = "absent",
             youtube: bool = True, as_of: str = FAR) -> None:
     yt = {"verified": True, "as_of": as_of, "public": public or [], "scheduled": scheduled or [], "private": [],
-          "title_tokens": ["night", "bus"]}  # read under the release's bound title
+          "publications": [], "title_tokens": ["night", "bus"]}  # read under the release's bound title
     r.put(SCAN_KEY, {"v": 1, "generation": 1, **({"youtube": yt} if youtube else {}),
                      "distrokid": {"state": dk, "as_of": as_of, "title_tokens": ["night", "bus"],
                                    **({"albumuuid": "A1A1A1A1", "release_date": "2026-02-27"}

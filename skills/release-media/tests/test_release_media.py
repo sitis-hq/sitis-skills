@@ -36,6 +36,7 @@ from release_media.common import Refusal  # noqa: E402
 
 SPEC = "11111111-1111-4111-8111-111111111111"
 MIX = "99999999-9999-4999-8999-999999999999"  # "Create Music Release Mix", a recipe this one reads
+REFRESH = "99999999-0000-4999-8999-000000000098"  # "Refresh Music Release", a recipe this one reads
 TASK_MD = f"""# {{title}}
 Chat id (this chat): `22222222-2222-4222-8222-222222222222`
 Project id: `33333333-3333-4333-8333-333333333333`
@@ -51,6 +52,7 @@ Started by: a {{who}} (owner)
 This process uses the processes below. Address each by its process id, in this run's project (33333333-3333-4333-8333-333333333333) — do not look them up by name.
 
 - "Create Music Release Mix" — process id {MIX}: {{mix_records}} memory records and 0 instances in this project.
+- "Refresh Music Release" — process id {REFRESH}: {{refresh_records}} memory records and 0 instances in this project.
 """
 RUN_ID = "88888888-8888-4888-8888-888888888888"
 
@@ -95,7 +97,8 @@ class Run:
         start = run_started_at or (datetime.now(timezone.utc) - timedelta(seconds=1)) \
             .isoformat(timespec="milliseconds").replace("+00:00", "Z")
         (self.dir / "current-task.md").write_text(TASK_MD.format(who=who, title=title, run_id=RUN_ID,
-                                                                 run_started_at=start, mix_records=0))
+                                                                 run_started_at=start, mix_records=0,
+                                                                 refresh_records=0))
         settings = {k: env.pop(k, v) for k, v in SETTINGS.items()}
         self.env = {**{k: v for k, v in os.environ.items() if k not in SETTINGS},
                     "PATH": f"{FIX / 'bin'}{os.pathsep}{os.environ['PATH']}",
@@ -130,7 +133,19 @@ class Run:
     def set_mix_records(self, n: int) -> None:
         """The count the platform states for the Mix recipe's memory in this project, in the briefing."""
         task = self.dir / "current-task.md"
-        task.write_text(re.sub(r"\d+ memory records", f"{n} memory records", task.read_text()))
+        self.set_read_records(MIX, n)
+
+    def set_read_records(self, process_id: str, n: int) -> None:
+        """The count the platform states for one declared read's memory in this project, in the briefing."""
+        task = self.dir / "current-task.md"
+        task.write_text(re.sub(rf"(process id {process_id}: )\d+ memory records", rf"\g<1>{n} memory records",
+                               task.read_text()))
+
+    def drop_read(self, name: str) -> None:
+        """The briefing without one declared read's line."""
+        task = self.dir / "current-task.md"
+        task.write_text("".join(line for line in task.read_text().splitlines(keepends=True)
+                                if not line.startswith(f'- "{name}"')))
 
     def drop_reads(self) -> None:
         task = self.dir / "current-task.md"
