@@ -1441,17 +1441,18 @@ def audio_seconds(ctx: RunContext) -> float | None:
 
 
 def offer_questions(ctx: RunContext, subject: str, text: str, choices: list[dict[str, Any]],
-                    **extra: Any) -> dict[str, Any]:
+                    supersedes: tuple[str, ...] = (), **extra: Any) -> dict[str, Any]:
     """Send a question as buttons; each label carries the offer id, as every offer's does.
 
     A newer question supersedes every earlier open one of the same subject, so an older press (an
-    earlier "None of these") never settles it (the multi-press rule).
+    earlier "None of these") never settles it (the multi-press rule), and of each subject in `supersedes`:
+    questions that read the same chat up to their Done must never be open at once.
     """
     oid = secrets.token_hex(2)
     for c in choices:
         c["label"] = f"{c['label']} · {oid}"
     offered_at = records.now_iso()
-    older = open_offers(ctx, subject)
+    older = [o for sub in (subject, *supersedes) for o in open_offers(ctx, sub)]
     rec = records.build("offer", id=oid, subject=subject, subjects=sorted({c["subject"] for c in choices}),
                         choices=choices, offered_at=offered_at, **extra)
     chat.send_buttons(ctx, text, [{"label": c["label"], "command": c["label"]} for c in choices])
@@ -1560,7 +1561,7 @@ INPUT_ERRORS = ("USAGE", "SCAN_NOT_CLAIMED", "OFFER_SUPERSEDED", "OFFER_SUBJECT"
 def cmd_scan(a: argparse.Namespace) -> dict[str, Any]:
     ctx = read_context()
     ctx.need("spec_id", "process_id", "project_id", "chat_id")
-    if a.part != "publications" and (a.reissue_of is not None or a.not_a_reissue):
+    if a.part != "publications" and (a.reissue_of is not None or a.not_a_reissue or a.reissue_set is not None):
         raise Refusal("USAGE", "--reissue-of and --not-a-reissue are the owner's word to `scan publications`")
     try:
         return {"begin": scan_begin, "end": scan_end, "publications": scan_publications,
@@ -1838,7 +1839,7 @@ def imported(f: dict[str, Any]) -> bool:
     return bool(f.get("video_id")) and not f.get("title") and f.get("state") not in ("rejected", "cancelled")
 
 
-def publication_argv(c: dict[str, Any], role: str, spec: str, label: str, destination: str,
+def publication_argv(c: dict[str, Any], role: str, set_key: str, label: str, destination: str,
                      idea: str | None) -> list[str]:
     """The flags of one `ai-integration record-publication`: a post already out, which the owner linked and
     the queue does not hold. Its origin is `imported`: the owner's own account of what is out, the census
@@ -1846,7 +1847,7 @@ def publication_argv(c: dict[str, Any], role: str, spec: str, label: str, destin
     platform verified is `verified`; an Instagram or Facebook post, which no read of the run can verify
     (Meta's reads of a post are the worker's, not a run's), is `outcome_unknown`: the verb's word for "the
     run cannot tell", which the owner resolves in Publishing."""
-    return ["--set-key", f"release:{spec}", "--label", label, "--origin", "imported",
+    return ["--set-key", set_key, "--label", label, "--origin", "imported",
             "--outcome", c.get("outcome", "verified"),
             "--destination-id", destination, "--role", role, "--format", c["format"],
             *(["--idea", idea] if idea else []),
@@ -1947,6 +1948,18 @@ LINK_KINDS: dict[str, tuple[str, tuple[str, ...], str]] = {
 }
 LINKS_SUBJECT = "links:youtube"
 LINKS_DONE = "Done: what I did not link was never published"
+# A new version's question: the old song's posts, which belong to the old song and never to this release.
+VERSION_SUBJECT = "links:old-version"
+VERSION_DONE = "Done: these are all the old song's posts"
+RELEASE_SET = re.compile(r"^release:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+# A checked link of the old song with no set to record it in: settled, never refused (asking again would
+# not give it a set).
+NO_SET = "no-set"
+NO_VERSION_SET = ("not recorded: there is no set of the old song to record it in. A post goes only into a "
+                  "release, mix or refresh set (`record-publication --set-key`), and no field of a publication "
+                  "says it is an earlier version's post, so it cannot go into this release's set without counting "
+                  "as this version's: pass `--reissue-set release:<the old song's Spec id>` when the old song had "
+                  "a run of its own")
 YOUTUBE_LINK = re.compile(r"(?:https?://)?(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?(?:[^\s#]*?&)?v=|shorts/"
                           r"|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", re.I)
 META_LINK = re.compile(r"(?:https?://)?(?:[a-z0-9-]+\.)?(facebook\.com|fb\.watch|instagram\.com)/\S+", re.I)
@@ -1958,8 +1971,14 @@ META_LINK = re.compile(r"(?:https?://)?(?:[a-z0-9-]+\.)?(facebook\.com|fb\.watch
 # /videos/ or /posts/ address does not say whether it is a Reel: each is reported and recorded nowhere.
 FACEBOOK_REEL = re.compile(r"facebook\.com/reels?/([0-9]+)", re.I)
 INSTAGRAM_POST = re.compile(r"instagram\.com/(?:[A-Za-z0-9_.]+/)?(?:p|reels?|tv)/([A-Za-z0-9_-]+)", re.I)
+# A short or share link holds a redirect token neither this tool nor the resolver follows. A /videos/,
+# watch?v= or /posts/ address is not resolved either: the resolver's kind for it is the address's own, so it
+# cannot tell a Reel from a long video.
 FACEBOOK_POST = re.compile(r"facebook\.com/(?:share/[a-z]/|[A-Za-z0-9_.-]+/(?:videos|posts)/|watch/?\?(?:[^\s#]*?&)?v=)"
                            r"|fb\.watch/[A-Za-z0-9_-]+", re.I)
+FACEBOOK_SHORT_LINK = re.compile(r"facebook\.com/share/|fb\.watch/", re.I)
+FACEBOOK_REDIRECT = ("not recorded: a short or share link names no post by itself; open it and paste the address "
+                     "it opens")
 META_NOT_A_POST = "it names no one post (a profile's or a page's address): paste the post's own link"
 INSTAGRAM_UNREAD = ("not recorded: an Instagram link holds the post's shortcode, and the id publishing records "
                     "an Instagram post by (its Graph media id) is resolved by no command a run has yet "
@@ -1967,8 +1986,8 @@ INSTAGRAM_UNREAD = ("not recorded: an Instagram link holds the post's shortcode,
 # Commander answers `--help` after a command it does not know with the CLI's own help and exit 0, so an exit
 # code cannot tell the command is there: only its own usage line can.
 RESOLVER_USAGE = re.compile(r"^Usage:\s*ai-integration\s+resolve-post-link\b", re.M)
-FACEBOOK_UNREAD = ("not recorded: this Facebook address does not name a Reel by its video id; paste the Reel's own "
-                   "address, facebook.com/reel/<number>")
+FACEBOOK_UNREAD = ("not recorded: this Facebook address does not say whether the post is a Reel or a long video; "
+                   "paste the Reel's own address, facebook.com/reel/<number>")
 SHORT_MAX_SECONDS = 180  # YouTube's longest Short
 FULL_SHARE, FULL_MAX_SHARE = 0.8, 1.25  # a full video's length against the song's
 UPLOAD_FAILED = ("failed", "rejected", "deleted")
@@ -2037,13 +2056,18 @@ def meta_post(url: str) -> dict[str, Any]:
     (`why`)."""
     m = FACEBOOK_REEL.search(url)
     if m:
+        # Its number is the id publishing records it by; the resolver, when the run has it, still names its
+        # destination and that the post is there (`resolvable`).
         return {"platform": "facebook_page", "id": m.group(1), "url": f"https://www.facebook.com/reel/{m.group(1)}/",
-                "record": True}
+                "record": True, "resolvable": True}
     m = INSTAGRAM_POST.search(url)
     if m:
         # Keyed by its shortcode until `scan links` resolves it to the id publishing records it by.
-        return {"platform": "instagram", "id": m.group(1), "url": f"https://www.instagram.com/p/{m.group(1)}/",
+        path = "reel" if m.group(0).lower().split("/")[-2].startswith("reel") else "p"
+        return {"platform": "instagram", "id": m.group(1), "url": f"https://www.instagram.com/{path}/{m.group(1)}/",
                 "record": True, "resolve": True}
+    if FACEBOOK_SHORT_LINK.search(url):
+        return {"platform": "facebook_page", "id": None, "record": False, "why": FACEBOOK_REDIRECT}
     if FACEBOOK_POST.search(url):
         return {"platform": "facebook_page", "id": None, "record": False, "why": FACEBOOK_UNREAD}
     return {"platform": None, "id": None, "record": False, "why": META_NOT_A_POST}
@@ -2100,17 +2124,24 @@ def answer_state(offer: dict[str, Any], window: dict[str, Any], own_ids: set[str
     checked = (offer.get("links") or {}).get("checked") or {}
     unheld = [v for v in window["youtube"] if v not in own_ids]
     unchecked_meta = [v for v in window.get("meta_ids", []) if v not in own_ids and v not in checked]
+    later_meta = [v for v in window.get("meta_ids", []) if v not in own_ids and checked.get(v) == "later"]
     if unheld:
-        waiting = ("conflict", "destination")
-        refused = {v: checked[v] for v in unheld if checked.get(v) not in (None, "verified", *waiting)}
-        if len(refused) == len(unheld) and not unchecked_meta:
+        waiting = ("conflict", "destination", "later")
+        refused = {v: checked[v] for v in unheld if checked.get(v) not in (None, "verified", NO_SET, *waiting)}
+        unheld = [v for v in unheld if checked.get(v) != NO_SET]
+        if not unheld and not unchecked_meta and not later_meta:
+            return {"state": "answered",
+                    "settled": {k: "not-published" for k in [*(offer.get("kinds") or []), *(offer.get("meta") or [])]}}
+        if len(refused) == len(unheld) and not unchecked_meta and not later_meta:
             return {"state": "refused", "refused": {link_address(v, window): why for v, why in refused.items()}}
-        todo = [v for v in unheld if v not in refused] + unchecked_meta
+        todo = [v for v in unheld if v not in refused] + unchecked_meta + later_meta
         if all(checked.get(v) in waiting for v in todo):
             return {"state": "blocked", "ids": todo}
         return {"state": "pending", "ids": todo}
     if unchecked_meta:
         return {"state": "pending", "ids": unchecked_meta}
+    if later_meta:
+        return {"state": "blocked", "ids": later_meta}
     return {"state": "answered",
             "settled": {k: "not-published" for k in [*(offer.get("kinds") or []), *(offer.get("meta") or [])]}}
 
@@ -2120,16 +2151,19 @@ def link_address(key: str, window: dict[str, Any]) -> str:
     return f"https://youtu.be/{key}" if key in window["youtube"] else key
 
 
-def links_status(ctx: RunContext, own_set: list[dict[str, Any]], held_kinds: set[str]) -> dict[str, Any]:
+def links_status(ctx: RunContext, own_set: list[dict[str, Any]], held_kinds: set[str],
+                 subject: str = LINKS_SUBJECT, counts: Any = None) -> dict[str, Any]:
     """Every links question of this release and what its answers settle, read from the chat up to each one's
     Done (a Done after its question was superseded is no answer: `links_window`). A link is held once any
     item of the set, on any destination, carries its post. `held_kinds` are the YouTube kinds and the Meta
     platforms the set holds: an answer settles only what the set does not hold."""
     own_ids = {str(f["video_id"]) for f in own_set if f.get("video_id")
                and f.get("state") not in ("rejected", "cancelled")}
-    offers = sorted(subject_offers(ctx, LINKS_SUBJECT), key=lambda o: o["offered_at"])
+    offers = sorted((o for o in subject_offers(ctx, subject) if counts is None or counts(o)),
+                    key=lambda o: o["offered_at"])
     settled: dict[str, str] = {}
-    out: dict[str, Any] = {"open": None, "pending": None, "blocked": None, "refused": {}, "this_run": None}
+    out: dict[str, Any] = {"open": None, "pending": None, "blocked": None, "refused": {}, "this_run": None,
+                           "answered": None}
     for o in offers:
         if o.get("run") == ctx.run_id:
             out["this_run"] = o
@@ -2146,39 +2180,46 @@ def links_status(ctx: RunContext, own_set: list[dict[str, Any]], held_kinds: set
             out["refused"] = st["refused"]
         else:
             out["refused"] = {}
+            out["answered"] = o["id"]
             for k, how in st["settled"].items():
                 if k not in held_kinds:
                     settled[k] = how
     return {**out, "settled": settled}
 
 
-NO_LINKS = {"settled": {}, "open": None, "pending": None, "blocked": None, "refused": {}, "this_run": None}
+NO_LINKS = {"settled": {}, "open": None, "pending": None, "blocked": None, "refused": {}, "this_run": None,
+            "answered": None}
 
 
-def links_question(title: str, kinds: list[str], meta: list[str], refused: dict[str, str],
-                   version_of: str | None = None) -> str:
+def links_question(title: str, kinds: list[str], meta: list[str], refused: dict[str, str]) -> str:
     """The links question's text (pure): the kinds the queue holds nothing of on YouTube, the Meta platforms
-    it holds nothing of the song on, the old song a new version is of, and the links refused last time. No
-    upload of the channel is named: no step reads the channel."""
+    it holds nothing of the song on, and the links refused last time. No upload of the channel is named: no
+    step reads the channel."""
     names = ", ".join(LINK_KINDS[k][2] for k in kinds)
     where = " and ".join(PLATFORM_NAMES[p] for p in meta)
     nothing = [*([f"nothing of {names} on YouTube"] if kinds else []),
                *([f"nothing of what went out on {where}"] if meta else [])]
-    of_old = f" or of {version_of}" if version_of else ""
-    ask = (f" If any of them was published, of this version{of_old}, paste its link here" if version_of and kinds
-           else " If any of them was published, paste its link here" if kinds
-           else f" If any post of this song{of_old} went out on {where}, paste the link of every one here")
-    text = [f"{title}: the publishing queue holds " + ", and ".join(nothing) + "."
-            + (f" It is a new version of {version_of}, so the posts of {version_of} count as well." if version_of
-               else "")
-            + ask
-            + (f", and the link of every {where} post of this song{of_old}" if kinds and meta else "")
+    ask = (" If any of them was published, paste its link here" if kinds
+           else f" If any post of this song went out on {where}, paste the link of every one here")
+    text = [f"{title}: the publishing queue holds " + ", and ".join(nothing) + "." + ask
+            + (f", and the link of every {where} post of this song" if kinds and meta else "")
             + ", in one message or several, then press Done. What you do not link counts as never published, "
               "and you will not be asked about it again."]
-    if refused:
-        text.append("Last time these links could not be recorded:")
-        text += [f"• {link}: {why}" for link, why in refused.items()]
-    return "\n".join(text)
+    return "\n".join(text + refused_lines(refused))
+
+
+def refused_lines(refused: dict[str, str]) -> list[str]:
+    return (["Last time these links could not be recorded:", *(f"• {link}: {why}" for link, why in refused.items())]
+            if refused else [])
+
+
+def version_question(title: str, version_of: str, meta: list[str], refused: dict[str, str]) -> str:
+    """The question of a new version (pure): every post of the old song, which stays the old song's."""
+    where = ", ".join(["YouTube", *(PLATFORM_NAMES[p] for p in meta)])
+    text = (f"{title} is a new version of {version_of}. Paste the link of every post of {version_of} that went out "
+            f"({where}: the full video, Shorts, Reels), in one message or several, then press Done. They are kept "
+            f"as {version_of}'s, never as this version's: this version gets its own posts.")
+    return "\n".join([text, *refused_lines(refused)])
 
 
 def link_role_shape(row: dict[str, Any], song_seconds: float | None) -> tuple[dict[str, Any] | None, str | None]:
@@ -2229,19 +2270,38 @@ def post_resolver() -> bool:
     return res.code == 0 and bool(RESOLVER_USAGE.search(res.stdout or ""))
 
 
-def resolve_post(url: str, platform_name: str) -> tuple[str | None, str | None, str | None]:
-    """The id and address publishing records the post of a Meta link by, or why it could not tell. The answer
-    is read as `{platform, postId, url}`; an answer of another platform, or with no id, resolves nothing."""
+# What each `kind` of a resolved Meta post is in a release's set: its format. Only a Reel's is known; a
+# photo post, a live stream, a video whose address alone names its kind, or a kind nothing says is
+# reported and recorded nowhere.
+KIND_FORMAT = {"reel": "short", "short": "short"}
+RESOLVER_LATER = "PUBLICATION_POST_LINK_UNAVAILABLE"
+LATER = "later"  # a checked Meta link the platform could not be read for: the answer waits, never settles
+
+
+def resolve_post(url: str, platform_name: str) -> dict[str, Any]:
+    """What publishing resolves a Meta link to (`resolve-post-link`): `{id, url, destination, format}`, or
+    `why` it is recorded nowhere, with `later` when the platform could not be read now (the link is checked
+    again by a later `scan links`). The answer is `{destinationId, platform, postId, url, inventoryPostId,
+    kind, inInventory}`: `postId` is recorded, never `inventoryPostId`, the statistics' own id."""
     from release_media.proc import platform
     try:
         got = platform(["resolve-post-link", "--url", url]) or {}
     except Refusal as e:
         err = e.extra.get("platform_error") or {}
-        return None, None, f"not recorded: publishing could not resolve the link ({err.get('message') or e})"
+        code = err.get("code")
+        # A refusal with no code (the command crashed or timed out) is no answer about the post: later.
+        return {"why": f"not recorded: {code or 'publishing'} ({err.get('message') or e})",
+                "later": code in (None, RESOLVER_LATER), "code": code}
     pid = got.get("postId") if isinstance(got, dict) else None
-    if not isinstance(pid, (str, int)) or str(pid) == "" or got.get("platform") not in (None, platform_name):
-        return None, None, "not recorded: publishing resolved the link to no post of " + PLATFORM_NAMES[platform_name]
-    return str(pid), got.get("url") if isinstance(got.get("url"), str) else None, None
+    if not isinstance(pid, (str, int)) or str(pid) == "" or got.get("platform") != platform_name \
+            or not isinstance(got.get("destinationId"), str):
+        return {"why": "not recorded: publishing resolved the link to no post of " + PLATFORM_NAMES[platform_name]}
+    fmt = KIND_FORMAT.get(got.get("kind"))
+    if fmt is None:
+        return {"why": f"not recorded: publishing resolves it to a {got.get('kind') or 'post of no stated'} kind, "
+                       "which is no media of a release (a photo, a live stream, or nothing says)"}
+    return {"id": str(pid), "url": got["url"] if isinstance(got.get("url"), str) else None,
+            "destination": got["destinationId"], "format": fmt}
 
 
 def record_at(posts: list[dict[str, Any]], platform_name: str, data: dict[str, Any], own_set: list[dict[str, Any]]
@@ -2250,13 +2310,41 @@ def record_at(posts: list[dict[str, Any]], platform_name: str, data: dict[str, A
     problem when there is none to record to (pure)."""
     if not posts:
         return [], [], None
-    try:
-        destination = pick_destination(data, own_set, platform_name)
-    except Refusal as e:
-        return [], [], {"code": e.code, "error": str(e), "platform": platform_name,
-                        "posts": [c["video_id"] for c in posts]}
-    found, conflicts = record_roles(posts, [f for f in own_set if f.get("destination_id") == destination])
-    return [(c, role, destination) for c, role in found], conflicts, None
+    # A resolved post carries the destination publishing found it on; the rest take the platform's one. Roles
+    # are counted once per destination, over every post going to it.
+    problem, picked = None, None
+    if any(c.get("destination") is None for c in posts):
+        try:
+            picked = pick_destination(data, own_set, platform_name)
+        except Refusal as e:
+            problem = {"code": e.code, "error": str(e), "platform": platform_name,
+                       "posts": [c["video_id"] for c in posts if c.get("destination") is None]}
+    named: dict[str, list[dict[str, Any]]] = {}
+    for c in posts:
+        if (dest := c.get("destination") or picked) is not None:
+            named.setdefault(dest, []).append(c)
+    found, conflicts = [], []
+    for destination, group in named.items():
+        got, clash = record_roles(group, [f for f in own_set if f.get("destination_id") == destination])
+        found += [(c, role, destination) for c, role in got]
+        conflicts += clash
+    return found, conflicts, problem
+
+
+def no_set_answer(ctx: RunContext, a: argparse.Namespace, offer: dict[str, Any],
+                  window: dict[str, Any]) -> dict[str, Any]:
+    """The old song's links when it has no set of its own: each is settled and reported, read nowhere and
+    recorded nowhere: the publication has no field for "an earlier version's post" (`NO_VERSION_SET`)."""
+    keys = [*window["youtube"], *(p["id"] for u in window["meta"] if (p := meta_post(u))["id"])]
+    rec = {**strip(offer), "links": {"done_at": window["done"], "checked": {k: NO_SET for k in keys}}}
+    write(ctx, offer["_key"], records.build("offer", **rec), replace=offer)
+    links = [{"url": f"https://youtu.be/{v}", "platform": "youtube", "post_id": v, "recorded": False,
+              "why": NO_VERSION_SET} for v in window["youtube"]]
+    links += [{"url": u, "platform": p["platform"], "post_id": p["id"], "recorded": False,
+               "why": p.get("why") or NO_VERSION_SET} for u in window["meta"] if (p := meta_post(u))]
+    return {"offer": a.offer, "state": "answered", "publication_records": [], "old_version_links": links,
+            "next": "tell the owner that the old song's links are kept nowhere (`old_version_links`): name them in "
+                    "the step's summary" if links else None}
 
 
 def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
@@ -2277,17 +2365,28 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     reader = records_py(a.records_py, "scan links")
     scan_data = scan_record(ctx)[0]
     scan_claim_holds(ctx, scan_data)
-    version_of = ((scan_data or {}).get("reissue") or {}).get("of")
     offer = read_offer(ctx, a.offer)
-    if offer.get("subject") != LINKS_SUBJECT:
+    if offer.get("subject") not in (LINKS_SUBJECT, VERSION_SUBJECT):
         raise Refusal("OFFER_SUBJECT", f"offer {a.offer} is not a links question")
+    old_song = offer["subject"] == VERSION_SUBJECT
+    reissue = (scan_data or {}).get("reissue") or {}
+    if old_song and not reissue.get("of"):
+        raise Refusal("OFFER_SUBJECT", f"offer {a.offer} asks for an old song's posts, and the release is no longer "
+                      "a new version of one (`scan publications --reissue-of`)")
+    if old_song and (offer.get("version_of"), offer.get("version_set")) != (reissue["of"], reissue.get("set")):
+        raise Refusal("OFFER_SUPERSEDED", f"offer {a.offer} asked about {offer.get('version_of')}, and the owner has "
+                      f"named {reissue['of']} (or its set) since: `scan publications` asks him again")
+    # The old song's posts go to its own set; this release's to its own.
+    target = (reissue.get("set") if old_song else f"release:{ctx.spec_id}")
     window = links_window(offer, chat.messages_after(ctx, offer["offered_at"], 1))
     if not window["done"]:
         return {"offer": a.offer, "state": "open", "publication_records": [],
                 "meta_links": [{"url": u} for u in window["meta"]],
                 "next": "nothing is recorded before the owner presses Done"}
+    if old_song and target is None:
+        return no_set_answer(ctx, a, offer, window)
     facts = publication_facts(reader, a.publications_file)
-    own_set = [f for f in facts if f.get("set_kind") == "release" and f.get("spec") == ctx.spec_id]
+    own_set = [f for f in facts if f.get("set_key") == target]
     own_ids = {str(f["video_id"]) for f in own_set if f.get("video_id")
                and f.get("state") not in ("rejected", "cancelled")}
     others = {str(f["video_id"]): f["set_key"] for f in facts if f.get("video_id") and f not in own_set
@@ -2314,13 +2413,13 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     ok, refused = [], {}
     if todo:
         channel = channel_profile(ctx, a.profile_template_id)["channel_id"]
-        seconds = audio_seconds(ctx)
-        if seconds is None:
+        seconds = None if old_song else audio_seconds(ctx)
+        if seconds is None and not old_song:
             raise Refusal("AUDIO_LENGTH_MISSING", "the song's own length is unknown (no audio record and no audio "
                           f"file of {AUDIO_STEP}): a linked video's role is told by it")
         for v in todo:
             # A new version's links may be the old song's, whose length is not this one's.
-            got, why = link_problem(v, rows.get(v), channel, None if version_of else seconds, others)
+            got, why = link_problem(v, rows.get(v), channel, None if old_song else seconds, others)
             if why:
                 refused[v] = why
             else:
@@ -2333,24 +2432,34 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     meta_ok: dict[str, list[dict[str, Any]]] = {}
     meta_checked: dict[str, str] = {}
     meta_id: dict[str, str] = {}  # a link's key -> the post id it is recorded by
+    meta_later: dict[str, str] = {}  # a link's key -> why the platform could not be read now
     resolver: bool | None = None
     for url in window["meta"]:
         post = meta_post(url)
         key = post["id"]
-        if not post["record"] or key in meta_id or key in meta_checked:
+        if not post["record"] or key in meta_id or key in meta_checked or key in meta_later:
             continue
-        pid, address = key, post["url"]
-        if post.get("resolve"):
+        pid, address, destination, fmt = key, post["url"], None, "short"
+        if post.get("resolve") or post.get("resolvable"):
             if resolver is None:
                 resolver = post_resolver()
-            if not resolver:
-                meta_checked[key] = INSTAGRAM_UNREAD
+            if not resolver and post.get("resolve"):
+                meta_checked[key] = INSTAGRAM_UNREAD if post["platform"] == "instagram" else FACEBOOK_UNREAD
                 continue
-            got, at, why = resolve_post(url, post["platform"])
-            if why:
-                meta_checked[key] = why
-                continue
-            pid, address = got, at or address
+            if resolver:
+                # Its clean address: the resolver reads a post's own forms, not the owner's punctuation.
+                got = resolve_post(post["url"], post["platform"])
+                if "why" in got and not post.get("resolve") and got.get("code") != "PUBLICATION_POST_LINK_FOREIGN_ACCOUNT":
+                    # A Reel's number is its id: one the resolver cannot find or read (a paused Page the
+                    # statistics do not list yet) is recorded by its address, as without the resolver.
+                    got = {"id": key, "url": None, "destination": None, "format": "short"}
+                if got.get("later"):
+                    meta_later[key] = got["why"]  # the answer waits for a later `scan links` (`blocked`)
+                    continue
+                if "why" in got:
+                    meta_checked[key] = got["why"]
+                    continue
+                pid, address, destination, fmt = got["id"], got["url"] or address, got["destination"], got["format"]
         meta_id[key] = pid
         if pid in own_ids:
             meta_checked[key] = "recorded"
@@ -2361,10 +2470,11 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
         if any(c["video_id"] == pid for posts in meta_ok.values() for c in posts):
             continue  # another link of the same post: checked with it (`checked` below)
         meta_ok.setdefault(post["platform"], []).append(
-            {"video_id": pid, "key": key, "url": address, "format": "short", "story": False,
-             "outcome": "outcome_unknown", "platform": post["platform"], "link": url})
+            {"video_id": pid, "key": key, "url": address, "format": fmt, "story": False,
+             "outcome": "outcome_unknown", "platform": post["platform"], "link": url,
+             **({"destination": destination} if destination else {})})
     release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
-    title = release_title(ctx, release)
+    title = reissue["of"] if old_song else release_title(ctx, release)
     data = destinations_read() if ok or meta_ok else {}
     found, conflicts, problems = [], [], []
     for platform_name, posts in [("youtube", ok), *meta_ok.items()]:
@@ -2373,8 +2483,8 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
         conflicts += clash
         if problem:
             problems.append(problem)
-    idea = (release or {}).get("idea")
-    entries = [publication_argv(c, role, ctx.spec_id, title, destination, idea if isinstance(idea, str) else None)
+    idea = None if old_song else (release or {}).get("idea")
+    entries = [publication_argv(c, role, target, title, destination, idea if isinstance(idea, str) else None)
                for c, role, destination in found]
     outcome = {**{v: "destination" for p in problems for v in p["posts"]},
                **{c["video_id"]: "recorded" if c.get("platform") else "verified" for c, _, _ in found},
@@ -2382,7 +2492,7 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     # Each link's key gets its post's outcome, two links of one post both.
     checked = {**refused, **{v: outcome[v] for v in outcome if v not in meta_id.values()},
                **{k: outcome[pid] for k, pid in meta_id.items() if k not in meta_checked and pid in outcome},
-               **meta_checked}
+               **meta_checked, **{k: LATER for k in meta_later}}
     rec = {**strip(offer), "links": {"done_at": window["done"], "checked": checked}}
     write(ctx, offer["_key"], records.build("offer", **rec), replace=offer)
     said = []
@@ -2418,13 +2528,19 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
             entry["why"] = post["why"]
         elif post["id"] in meta_checked:
             entry["why"] = meta_checked[post["id"]]
+        elif post["id"] in meta_later:
+            entry["why"] = meta_later[post["id"]]
         elif pid in clash:
             entry["why"] = f"the set holds {clash[pid]['role']} in an item not yet out (role_conflicts)"
         elif any(pid in pr["posts"] for pr in problems):
             entry["why"] = (f"no {PLATFORM_NAMES.get(post['platform'])} destination to record it to "
                             "(destination_problem)")
         meta_links.append(entry)
-    if any("why" in m for m in meta_links):
+    if meta_later:
+        said.append("the platform could not be read now for some Instagram or Facebook links (`meta_links`): run "
+                    "`cmr.py scan links` again later; when the message says the connection was refused, the owner "
+                    "reconnects it first")
+    if any("why" in m and meta_post(m["url"])["id"] not in meta_later for m in meta_links):
         said.append("tell the owner which Instagram or Facebook links were not recorded and why (`meta_links`): "
                     "name them in the step's summary; nothing asks for them again")
     problem = problems[0] if len(problems) == 1 else ({"code": problems[0]["code"], "error": "; ".join(
@@ -2439,17 +2555,49 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
             "next": "; ".join(said) or None}
 
 
+def version_links(ctx: RunContext, a: argparse.Namespace, facts: list[dict[str, Any]], reissue: dict[str, Any],
+                  title: str, platforms: dict[str, str], own_open: bool) -> dict[str, Any] | None:
+    """The new version's question about the old song's posts: asked once per run a person started until his
+    Done settles it, apart from this release's own kinds. What he links goes to the old song's set
+    (`reissue.set`), never to this one's, so it closes none of this version's kinds. Only a question asked
+    of the same old song and set counts: once he names another, it is asked again."""
+    old_set = [f for f in facts if reissue.get("set") and f.get("set_key") == reissue["set"]]
+    st = links_status(ctx, old_set, set(), VERSION_SUBJECT,
+                      lambda o: o.get("version_of") == reissue["of"] and o.get("version_set") == reissue.get("set"))
+    for state in ("pending", "blocked"):
+        if st[state]:
+            return {"offer": st[state]["offer"], "state": state, "of": reissue["of"], "ids": st[state]["ids"]}
+    if st["answered"] and not st["refused"]:
+        return {"offer": st["answered"], "state": "answered", "of": reissue["of"]}
+    mine_open = st["open"] if st["open"] and st["open"].get("run") == ctx.run_id else None
+    if mine_open or st["this_run"] or a.dry_run or ctx.started_by != "person":
+        return {"offer": st["open"]["id"], "state": "open", "of": reissue["of"]} if st["open"] else None
+    if own_open:
+        return {"state": "waiting", "of": reissue["of"]}
+    scan_claim_holds(ctx, scan_record(ctx)[0])
+    meta = sorted({p for p in platforms.values() if p in META_PLATFORMS}, reverse=True)
+    sent = offer_questions(ctx, VERSION_SUBJECT, version_question(title, reissue["of"], meta, st["refused"]),
+                           [{"label": VERSION_DONE, "action": "links-done", "subject": "*"}],
+                           supersedes=(LINKS_SUBJECT,), kinds=[], meta=[], run=ctx.run_id,
+                           version_of=reissue["of"], version_set=reissue.get("set"))
+    return {"offer": sent["offer"], "state": "asked", "of": reissue["of"], "choices": sent["choices"]}
+
+
 def reissue_said(a: argparse.Namespace) -> dict[str, Any] | None:
     """The owner's word on whether this release is a new version of a song already out, as the step passed
     it: `{of: <the old song, as he named it> | None, said_at}`, or None when this call passes none."""
     if a.reissue_of is not None and a.not_a_reissue:
         raise Refusal("USAGE", "--reissue-of and --not-a-reissue say opposite things: pass the one the owner said")
+    if a.reissue_set is not None and a.reissue_of is None:
+        raise Refusal("USAGE", "--reissue-set names the old song's set: pass it with --reissue-of")
+    if a.reissue_set is not None and (not RELEASE_SET.match(a.reissue_set) or a.reissue_set == f"release:{a._spec}"):
+        raise Refusal("USAGE", "--reissue-set is the old song's own set, release:<its Spec id>, never this release's")
     if a.reissue_of is not None:
         of = " ".join(a.reissue_of.split())
         if not of or len(of) > 200:
             raise Refusal("USAGE", "--reissue-of names the old song, as the owner named it (its title, at most 200 "
                           "characters)")
-        return {"of": of, "said_at": records.now_iso()}
+        return {"of": of, **({"set": a.reissue_set} if a.reissue_set else {}), "said_at": records.now_iso()}
     return {"of": None, "said_at": records.now_iso()} if a.not_a_reissue else None
 
 
@@ -2472,6 +2620,7 @@ def scan_publications(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
         raise Refusal("USAGE", "scan publications needs --publications-file: the step's unfiltered "
                       "`ai-integration list-publications` answer, saved whole")
     reader = records_py(a.records_py, "scan publications")
+    a._spec = ctx.spec_id
     said_reissue = reissue_said(a)
     if not a.dry_run:
         scan_claim_holds(ctx, scan_record(ctx)[0])
@@ -2496,8 +2645,8 @@ def scan_publications(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     distributor_fresh = read_at is not None and (start is None or read_at >= start) \
         and distributor.get("state") not in (None, "not verified")
     owned = queue_owns(youtube_set)
-    # A new version's own full video in the queue does not make the old version's posts the queue's.
-    asking = old and not owned or bool(version_of)
+    # A new version's own media is asked about as any release's: the old song's posts are not its own.
+    asking = old and not owned
     held = kinds_held(youtube_set) | meta_held(own_set, platforms)
     links = links_status(ctx, own_set, held) if asking else NO_LINKS
     # The owner's links (an old release, or a new version, only): asked once per run a person started, for
@@ -2524,11 +2673,16 @@ def scan_publications(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
             # A scanner whose claim was taken over while it read asks nothing: its question would supersede
             # the new scanner's.
             scan_claim_holds(ctx, scan_record(ctx)[0])
-            sent = offer_questions(ctx, LINKS_SUBJECT, links_question(title, due, meta, links["refused"], version_of),
+            sent = offer_questions(ctx, LINKS_SUBJECT, links_question(title, due, meta, links["refused"]),
                                    [{"label": LINKS_DONE, "action": "links-done", "subject": "*"}],
+                                   supersedes=(VERSION_SUBJECT,),
                                    kinds=due, run=ctx.run_id, meta=meta)
             links_out = {"offer": sent["offer"], "state": "asked", "kinds": due, "meta": meta,
                          "choices": sent["choices"]}
+    # One links question open at a time: each reads the owner's messages up to its own Done, so the old
+    # song's waits while the release's own is open, and a link he posts answers one question only.
+    own_open = bool(links_out and links_out["state"] in ("asked", "open"))
+    old_version = version_links(ctx, a, facts, reissue, title, platforms, own_open) if version_of else None
     unsure = not old and not owned and not distributor_fresh
     # Whether it is a new version of a song already out is his word alone: a release nothing makes old or
     # the queue's waits for it. One whose full video the queue holds was proposed already, and a scheduled
@@ -2541,14 +2695,16 @@ def scan_publications(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
             "publications": [{**{k: f.get(k) for k in ("id", "role", "state", "out", "video_id", "format", "title",
                                                        "destination_id")},
                               "platform": platforms.get(str(f.get("destination_id")))} for f in own_set],
-            "links": links_out}
+            "links": links_out,
+            "old_version": {k: v for k, v in (old_version or {}).items() if k != "choices"} or None}
     part = {k: v for k, v in part.items() if v is not None}
     if not a.dry_run:
         write_part(ctx, "youtube", part)
     said = []
     if links_out and links_out["state"] == "blocked":
         said.append(f"links {', '.join(links_out['ids'])} of question {links_out['offer']} wait for the owner "
-                    "(a role an item not yet out holds, or no destination to record to): `cmr.py scan links "
+                    "(a role an item not yet out holds, no destination to record to, or a platform that could not be "
+                    "read now): `cmr.py scan links "
                     f"--offer {links_out['offer']}` says which; tell him, and go on")
     elif links_out and links_out["state"] == "pending":
         said.append(f"the owner answered links question {links_out['offer']}: record his links with `cmr.py scan "
@@ -2563,10 +2719,21 @@ def scan_publications(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     elif unsure:
         said.append("the distributor was not read in this run: run `cmr.py scan distrokid` first, then scan "
                     "publications again, so a release already out there is asked for its links")
+    if old_version and old_version["state"] in ("asked", "open"):
+        said.append(f"the old song's links question {old_version['offer']} waits for the owner: `cmr.py await "
+                    f"--offer {old_version['offer']} --per-subject` outside the claim, then `cmr.py scan links "
+                    f"--offer {old_version['offer']}` in one; it holds nothing of this release back")
+    elif old_version and old_version["state"] == "blocked":
+        said.append(f"the old song's links {', '.join(old_version['ids'])} of question {old_version['offer']} wait for "
+                    "the owner (a role an item not yet out holds in the old song's set, or no destination): `cmr.py "
+                    f"scan links --offer {old_version['offer']}` says which; tell him, and go on")
+    elif old_version and old_version["state"] == "pending":
+        said.append(f"record the old song's links with `cmr.py scan links --offer {old_version['offer']}` in this "
+                    "claim")
     if unasked and not links_out:
         said.append("ask the owner whether this release is a new version of a song already out, and which, then "
                     "scan publications again with `--reissue-of <the old song's title>` or `--not-a-reissue`")
-    result = {"youtube": part, "links": links_out, "reissue": reissue, "next": "; ".join(said) or None}
+    result = {"youtube": part, "links": links_out, "reissue": reissue, "old_version": old_version, "next": "; ".join(said) or None}
     return {"dry_run": True, **result} if a.dry_run else result
 
 
@@ -3698,6 +3865,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--publications-file"); s.add_argument("--records-py"); s.add_argument("--failed", metavar="REASON")
     s.add_argument("--list-file", action="append", default=[]); s.add_argument("--release-file")
     s.add_argument("--reissue-of", metavar="OLD_SONG"); s.add_argument("--not-a-reissue", action="store_true")
+    s.add_argument("--reissue-set", metavar="release:<SPEC>")
     s.set_defaults(fn=cmd_scan)
     s = sub.add_parser("ensure-release"); s.set_defaults(fn=cmd_ensure_release)
     s = sub.add_parser("distrokid-page"); s.add_argument("--kind", choices=["list", "release"], required=True)

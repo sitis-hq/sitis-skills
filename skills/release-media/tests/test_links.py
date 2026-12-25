@@ -7,8 +7,8 @@ nothing of the channel is read (the owner, 2026-12-24): for an old release whose
 does not hold, the step asks once for the links, on YouTube and on the project's Instagram and Facebook,
 records each link, and takes what he did not link as never published, which is never asked again. A new
 release, whose full video the queue holds, is never asked, unless the owner says it is a new version of a
-song already out (no record tells that apart): then the old song's posts are asked for as an old release's
-are. Instagram and Facebook are asked on their own, a post there being no YouTube kind. A YouTube link is recorded once the platform
+song already out (no record tells that apart): then the old song's posts are asked for apart, recorded in the
+old song's own set, and never close this version's kinds. Instagram and Facebook are asked on their own, a post there being no YouTube kind. A YouTube link is recorded once the platform
 verifies it; an Instagram or Facebook one, which no read of the run can verify, is recorded as the owner's
 word for him to confirm in Publishing (`outcome_unknown`).
 """
@@ -593,32 +593,97 @@ class Links(ScanCase):
         self.assertEqual((code, out["links"]), (0, None), out)
         self.assertIs(self.part(r)["verified"], True)
 
-    def test_a_new_version_asks_for_the_old_versions_posts_like_an_old_release(self):
+    OLD_SET = f"release:{OTHER_SPEC}"  # the old song's own release set, from its own run
+
+    def test_a_new_version_asks_for_the_old_songs_posts_and_records_them_in_the_old_songs_set(self):
         r = self.new_release()
         r.save("destinations.json", META_DESTINATIONS)
-        code, out = r.scan_publications(None, "--reissue-of", "Night Bus (2019)")
+        code, out = r.scan_publications(None, "--reissue-of", "Night Bus (2019)", "--reissue-set", self.OLD_SET)
         self.assertEqual(code, 0, out)
-        self.assertEqual((out["links"]["state"], out["links"]["kinds"], out["links"]["meta"]),
-                         ("asked", ALL_KINDS, ["instagram", "facebook_page"]), out)
-        self.assertIn("Night Bus (2019)", r.messages()[0]["text"])
-        self.assertEqual(r.records()[SCAN_KEY]["reissue"]["of"], "Night Bus (2019)")
-        self.assertIs(self.part(r)["verified"], False)
-        # Its links are recorded as an old release's are, and his Done settles the rest.
-        # The old version's full video need not run as long as this version's song.
-        self.answer(r, out, "https://youtu.be/aaaaaaaaaa1")
-        code, got = self.links(r, out["links"]["offer"], [row("aaaaaaaaaa1", 120)])
-        self.assertEqual([flags(a)["--role"] for a in got["publication_records"]], ["full-16x9"], got)
+        # This version is new: nothing of its own media is asked, and it is verified as a new release.
+        self.assertEqual(out["links"], None, out)
+        self.assertIs(self.part(r)["verified"], True)
+        self.assertEqual(out["old_version"]["state"], "asked", out)
+        [msg] = r.messages()
+        self.assertIn("Night Bus (2019)", msg["text"])
+        self.assertEqual(r.records()[SCAN_KEY]["reissue"]["set"], self.OLD_SET)
+        # The old song's full video, of its own length, goes to the old song's set under its own name.
+        self.answer(r, {"links": out["old_version"]}, "https://youtu.be/aaaaaaaaaa1")
+        code, got = self.links(r, out["old_version"]["offer"], [row("aaaaaaaaaa1", 120)])
+        self.assertEqual(code, 0, got)
+        [argv] = got["publication_records"]
+        f = flags(argv)
+        self.assertEqual((f["--set-key"], f["--label"], f["--role"], f["--destination-id"]),
+                         (self.OLD_SET, "Night Bus (2019)", "full-16x9", YOUTUBE_DESTINATION))
+        old_post = [pub("aaaaaaaaaa1", state="verified", visibility=None, set_key=self.OLD_SET)]
+        code, again = self.scan(r, old_post)
+        self.assertEqual((code, again["links"], again["old_version"]["state"]), (0, None, "answered"), again)
+        # The old version's post never closes this release's kinds: its own full video is still to upload.
+        exp = r.cmr("exposure", "--fresh-for", "upload")[1]
+        self.assertEqual((exp["out"], exp["upload"]), (False, "upload"), exp)
+        # Nothing of the old song is asked again in a later run.
         self.another_run(r)
         self.assertEqual(r.cmr("scan", "distrokid", *self.distrokid_absent(r))[0], 0)
-        code, again = self.scan(r, [pub("aaaaaaaaaa1", state="verified", visibility=None)])
-        self.assertEqual((code, again["links"], len(r.messages())), (0, None, 1), again)
+        code, again = self.scan(r, old_post)
+        self.assertEqual((code, len(r.messages())), (0, 1), again)
+
+    def test_without_the_old_songs_set_his_old_links_are_reported_and_recorded_nowhere(self):
+        r = self.new_release()
+        code, out = r.scan_publications(None, "--reissue-of", "Night Bus (2019)")
+        self.assertEqual((code, out["old_version"]["state"]), (0, "asked"), out)
+        self.answer(r, {"links": out["old_version"]}, "https://youtu.be/aaaaaaaaaa1")
+        code, got = self.links(r, out["old_version"]["offer"])
+        self.assertEqual((code, got["publication_records"]), (0, []), got)
+        [link] = got["old_version_links"]
+        self.assertEqual(link["post_id"], "aaaaaaaaaa1")
+        self.assertIn("no set of the old song", link["why"])
+        code, again = self.scan(r)
+        self.assertEqual((code, again["old_version"]["state"]), (0, "answered"), again)
         self.assertIs(self.part(r)["verified"], True)
 
-    def test_a_new_version_whose_new_full_video_the_queue_holds_is_still_asked(self):
+    def test_a_new_version_whose_new_full_video_the_queue_holds_is_still_asked_for_the_old_songs_posts(self):
         r = self.new_release()
         code, out = r.scan_publications([pub(None, "full-16x9", state="proposed")], "--reissue-of", "Night Bus")
-        self.assertEqual((code, out["links"]["state"], out["links"]["kinds"]), (0, "asked", ["preview", "short", "story"]),
-                         out)
+        self.assertEqual((code, out["links"], out["old_version"]["state"]), (0, None, "asked"), out)
+
+    def test_the_two_questions_are_never_open_at_once_so_no_link_answers_both(self):
+        # An old release that is also a new version: its own kinds and the old song's posts are asked one
+        # after the other, so a link he posts is read by one question only.
+        r = self.old()
+        code, out = r.scan_publications(None, "--reissue-of", "Night Bus (2019)", "--reissue-set", self.OLD_SET)
+        self.assertEqual((code, out["links"]["state"], out["old_version"]["state"]), (0, "asked", "waiting"), out)
+        self.assertEqual(len(r.messages()), 1)
+        self.answer(r, out, "https://youtu.be/aaaaaaaaaa1")
+        code, got = self.links(r, out["links"]["offer"], [row("aaaaaaaaaa1")])
+        self.assertEqual([flags(x)["--set-key"] for x in got["publication_records"]], [f"release:{SPEC}"])
+        own = [pub("aaaaaaaaaa1", state="verified", visibility=None)]
+        code, again = self.scan(r, own)
+        self.assertEqual((code, again["links"], again["old_version"]["state"]), (0, None, "asked"), again)
+        self.assertEqual(len(r.messages()), 2)
+        self.answer(r, {"links": again["old_version"]}, "https://youtu.be/bbbbbbbbbb2")
+        self.published = own
+        code, got = self.links(r, again["old_version"]["offer"], [row("bbbbbbbbbb2", 120)])
+        self.assertEqual([(flags(x)["--set-key"], flags(x)["--platform-id"]) for x in got["publication_records"]],
+                         [(self.OLD_SET, "bbbbbbbbbb2")])
+        # His old link never reached the release's own question.
+        self.assertEqual(sorted(self.question_of(r, out["links"]["offer"])["links"]["checked"]), ["aaaaaaaaaa1"])
+
+    def test_a_question_about_another_old_song_or_set_is_asked_again_and_its_answer_refused(self):
+        r = self.new_release()
+        code, out = r.scan_publications(None, "--reissue-of", "Night Bus (2019)")
+        first = out["old_version"]["offer"]
+        self.answer(r, {"links": out["old_version"]}, "https://youtu.be/aaaaaaaaaa1")
+        self.links(r, first)
+        self.another_run(r)
+        self.assertEqual(r.cmr("scan", "distrokid", *self.distrokid_absent(r))[0], 0)
+        code, out = r.scan_publications(None, "--reissue-of", "Night Bus (2019)", "--reissue-set", self.OLD_SET)
+        self.assertEqual((code, out["old_version"]["state"]), (0, "asked"), out)
+        self.assertNotEqual(out["old_version"]["offer"], first)
+        code, got = self.links(r, first)
+        self.assertEqual((code, got["code"]), (2, "OFFER_SUPERSEDED"), got)
+
+    def question_of(self, r: ScanRun, offer: str) -> dict:
+        return r.records()[f"offer:{SPEC}:{offer}"]
 
     def test_a_scheduled_run_which_cannot_ask_him_reads_a_new_release_as_the_queue_holds_it(self):
         r = self.begun(who="schedule")
@@ -638,7 +703,9 @@ class Links(ScanCase):
 
     def test_his_word_on_a_new_version_is_checked_and_a_dry_run_keeps_it_unwritten(self):
         r = self.new_release()
-        for bad in (["--reissue-of", "  "], ["--reissue-of", "X", "--not-a-reissue"]):
+        for bad in (["--reissue-of", "  "], ["--reissue-of", "X", "--not-a-reissue"],
+                    ["--reissue-set", f"release:{OTHER_SPEC}"], ["--reissue-of", "X", "--reissue-set", "release:x"],
+                    ["--reissue-of", "X", "--reissue-set", f"release:{SPEC}"]):
             code, out = r.scan_publications(None, *bad)
             self.assertEqual((code, out["code"]), (2, "USAGE"), out)
         code, out = r.cmr("scan", "publications", *r.publications_files(None), "--dry-run", "--reissue-of", "Old")
@@ -648,12 +715,12 @@ class Links(ScanCase):
     # --- Resolving an Instagram link --------------------------------------------------------------------
 
     IG_LINK = "https://www.instagram.com/reel/Cx1AbC_d-9/?igsh=abc"
+    IG_CLEAN = "https://www.instagram.com/reel/Cx1AbC_d-9/"  # what the resolver is given
 
     def test_an_instagram_link_is_recorded_by_the_post_id_publishing_resolves_it_to(self):
         r = self.old()
         r.save("destinations.json", META_DESTINATIONS)
-        r.save("post-resolver.json", {self.IG_LINK: {"platform": "instagram", "postId": "17890000000000001",
-                                                     "url": "https://www.instagram.com/reel/Cx1AbC_d-9/"}})
+        r.save("post-resolver.json", {self.IG_CLEAN: self.resolved()})
         code, out = self.scan(r)
         self.answer(r, out, self.IG_LINK)
         code, again = self.scan(r)
@@ -669,7 +736,7 @@ class Links(ScanCase):
         [ig] = got["meta_links"]
         self.assertEqual((ig["recorded"], ig["post_id"]), (True, "17890000000000001"))
         calls = [json.loads(x) for x in (r.state / "resolver-calls.jsonl").read_text().splitlines()]
-        self.assertEqual(calls, [["resolve-post-link", "--url", self.IG_LINK]])
+        self.assertEqual(calls, [["resolve-post-link", "--url", self.IG_CLEAN]])
         published = [pub("17890000000000001", "short-9x16", state="needs_owner", visibility=None,
                          needs_owner="outcome_unknown", destination=INSTAGRAM_DESTINATION)]
         code, again = self.scan(r, published)
@@ -701,18 +768,107 @@ class Links(ScanCase):
     def test_two_links_of_one_instagram_post_are_checked_both_and_keep_nothing_open(self):
         r = self.old()
         r.save("destinations.json", META_DESTINATIONS)
-        second = "https://instagram.com/p/Cx1AbC_d-9/"
-        answer = {"platform": "instagram", "postId": "17890000000000001"}
-        r.save("post-resolver.json", {self.IG_LINK: answer, second: answer})
+        answer = self.resolved()
         code, out = self.scan(r)
         self.answer(r, out, self.IG_LINK, "https://www.instagram.com/tv/Cother/")
-        r.save("post-resolver.json", {self.IG_LINK: answer, "https://www.instagram.com/tv/Cother/": answer})
-        r.save("destinations.json", META_DESTINATIONS[:1])  # no Instagram destination to record to
+        r.save("post-resolver.json", {self.IG_CLEAN: answer, "https://www.instagram.com/tv/Cother/": answer})
+        # The Short's role waits on an item not yet out: a conflict, for both links of the post.
+        self.published = [pub(None, "short-9x16", state="proposed", destination=INSTAGRAM_DESTINATION)]
         code, got = self.links(r, out["links"]["offer"])
         self.assertEqual((code, got["publication_records"]), (0, []), got)
         self.assertEqual(sorted(self.question(r)["links"]["checked"]), ["Cother", "Cx1AbC_d-9"])
         code, again = self.scan(r)
         self.assertEqual((code, again["links"]), (0, None), again)
+
+    def resolved(self, **kw) -> dict:
+        """`resolve-post-link`'s answer for the Instagram Reel of IG_LINK (#742's shape)."""
+        return {"destinationId": INSTAGRAM_DESTINATION, "platform": "instagram", "postId": "17890000000000001",
+                "url": "https://www.instagram.com/reel/Cx1AbC_d-9/", "inventoryPostId": "17890000000000001",
+                "kind": "reel", "inInventory": True, **kw}
+
+    def test_a_resolved_post_is_recorded_on_the_destination_the_answer_names(self):
+        second = "d0d0d0d0-0000-4000-8000-00000000000d"
+        r = self.old()
+        # Two Instagram accounts: no destination could be picked by its platform alone.
+        r.save("destinations.json", [*META_DESTINATIONS, {"id": second, "platform": "instagram", "label": "Other",
+                                                          "paused": True}])
+        r.save("post-resolver.json", {self.IG_CLEAN: self.resolved(destinationId=second, url=None,
+                                                                  inventoryPostId="999_1")})
+        code, out = self.scan(r)
+        self.answer(r, out, self.IG_LINK)
+        code, got = self.links(r, out["links"]["offer"])
+        [argv] = got["publication_records"]
+        f = flags(argv)
+        # Its postId is the id recorded, never the statistics' own id; with no url its own address stands.
+        self.assertEqual((f["--destination-id"], f["--platform-id"], f["--platform-url"]),
+                         (second, "17890000000000001", "https://www.instagram.com/reel/Cx1AbC_d-9/"))
+
+    def test_a_photo_post_or_a_live_one_is_no_release_media_and_is_only_reported(self):
+        for kind in ("post", "live", None):
+            with self.subTest(kind=kind):
+                r = self.old()
+                r.save("destinations.json", META_DESTINATIONS)
+                r.save("post-resolver.json", {self.IG_CLEAN: self.resolved(kind=kind)})
+                code, out = self.scan(r)
+                self.answer(r, out, self.IG_LINK)
+                code, got = self.links(r, out["links"]["offer"])
+                self.assertEqual((code, got["publication_records"]), (0, []), got)
+                self.assertIn("not recorded", got["meta_links"][0]["why"])
+                self.assertEqual((self.scan(r)[1]["links"]), None)
+
+    def test_a_platform_that_cannot_be_read_now_leaves_the_link_to_check_again(self):
+        r = self.old()
+        r.save("destinations.json", META_DESTINATIONS)
+        r.save("post-resolver.json", {self.IG_CLEAN: {"error": "PUBLICATION_POST_LINK_UNAVAILABLE",
+                                                     "message": "Instagram's rate limit: ask later"}})
+        code, out = self.scan(r)
+        self.answer(r, out, self.IG_LINK)
+        code, got = self.links(r, out["links"]["offer"])
+        self.assertEqual((code, got["publication_records"]), (0, []), got)
+        self.assertIn("rate limit", got["meta_links"][0]["why"])
+        self.assertIn("scan links", got["next"])
+        self.assertNotIn("nothing asks", got["next"])
+        # The step goes on meanwhile: the answer waits (blocked), and a later `scan links` checks it again.
+        code, again = self.scan(r)
+        self.assertEqual((code, again["links"]["state"]), (0, "blocked"), again)
+        self.assertIs(self.part(r)["verified"], False)
+        r.save("post-resolver.json", {self.IG_CLEAN: {"crash": True}})
+        code, got = self.links(r, out["links"]["offer"])
+        self.assertEqual((code, self.scan(r)[1]["links"]["state"]), (0, "blocked"), got)
+        r.save("post-resolver.json", {self.IG_CLEAN: self.resolved()})
+        code, got = self.links(r, out["links"]["offer"])
+        self.assertEqual(len(got["publication_records"]), 1, got)
+
+    def test_a_facebook_reel_goes_to_the_resolver_by_its_clean_address_and_one_it_cannot_find_is_still_recorded(self):
+        r = self.old()
+        r.save("destinations.json", META_DESTINATIONS)
+        clean = "https://www.facebook.com/reel/333/"
+        r.save("post-resolver.json", {clean: {"destinationId": FACEBOOK_DESTINATION, "platform": "facebook_page",
+                                              "postId": "333", "url": clean, "inventoryPostId": "55_333",
+                                              "kind": "reel", "inInventory": True}})
+        code, out = self.scan(r)
+        # A paused Page's Reel the statistics do not list yet is not found, and its number is its id anyway.
+        self.answer(r, out, "see m.facebook.com/reels/333/, and https://www.facebook.com/reel/444.")
+        code, got = self.links(r, out["links"]["offer"])
+        # Both on the one Page, counted together: the second takes the next number.
+        self.assertEqual(sorted((flags(x)["--platform-id"], flags(x)["--role"]) for x in got["publication_records"]),
+                         [("333", "short-9x16"), ("444", "short-9x16-2")], got)
+        calls = [json.loads(x)[2] for x in (r.state / "resolver-calls.jsonl").read_text().splitlines()]
+        self.assertEqual(calls, [clean, "https://www.facebook.com/reel/444/"])
+
+    def test_a_facebook_video_address_is_reported_and_a_short_link_asks_for_the_address_it_opens(self):
+        # The resolver's kind of a Facebook video is its address's: it cannot tell a Reel from a long video.
+        r = self.old()
+        r.save("destinations.json", META_DESTINATIONS)
+        r.save("post-resolver.json", {})
+        code, out = self.scan(r)
+        self.answer(r, out, "https://www.facebook.com/NightBusPage/videos/1234567890/ https://fb.watch/abC1/")
+        code, got = self.links(r, out["links"]["offer"])
+        self.assertEqual((code, got["publication_records"]), (0, []), got)
+        video, short = got["meta_links"]
+        self.assertIn("facebook.com/reel/", video["why"])
+        self.assertIn("address it opens", short["why"])
+        self.assertFalse((r.state / "resolver-calls.jsonl").exists())
 
     def test_a_link_the_resolver_refuses_is_reported_and_keeps_nothing_open(self):
         r = self.old()
@@ -722,7 +878,7 @@ class Links(ScanCase):
         self.answer(r, out, self.IG_LINK)
         code, got = self.links(r, out["links"]["offer"])
         self.assertEqual((code, got["publication_records"]), (0, []), got)
-        self.assertIn("could not resolve", got["meta_links"][0]["why"])
+        self.assertIn("PUBLICATION_POST_LINK_NOT_FOUND", got["meta_links"][0]["why"])
         code, again = self.scan(r)
         self.assertEqual((code, again["links"]), (0, None), again)
 
@@ -764,6 +920,8 @@ class Shapes(unittest.TestCase):
                     "https://www.instagram.com/nightbus/reel/Cx9/"):
             got = cmr.meta_post(url)
             self.assertEqual((got["platform"], got["record"], got["resolve"]), ("instagram", True, True), url)
+        self.assertEqual(cmr.meta_post("https://www.instagram.com/nightbus/reel/Cx9/,")["url"],
+                         "https://www.instagram.com/reel/Cx9/")
         for url in ("https://www.facebook.com/NightBusPage/videos/1234567890/", "https://www.facebook.com/watch/?v=5566",
                     "https://fb.watch/abC1/", "https://www.facebook.com/share/v/19xYz/",
                     "https://www.facebook.com/NightBusPage/posts/pfbid02abc"):

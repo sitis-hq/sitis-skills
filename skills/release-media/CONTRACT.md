@@ -262,16 +262,30 @@ is `not verified`, or a question to the owner.
   `https://www.facebook.com/reel/<number>/` as `--platform-url`, and `--outcome outcome_unknown`, the
   verb's word for "the run cannot tell": the item waits for the owner to confirm it in Publishing, and
   `exposure` reads it as uncertain, never as not out, until he does. An Instagram address holds the
-  post's shortcode, while the worker records the Graph media id: when the run's `ai-integration` has
-  `resolve-post-link` (told by its own usage line in `resolve-post-link --help`, since the CLI answers
-  `--help` after a command it does not know with its own help and exit 0), the link is resolved with
-  `resolve-post-link --url <his link>`, read as `{platform, postId, url}`, and recorded on the project's
-  Instagram destination the same way, under the resolved id and address; without the command, or when it
-  resolves nothing, the link is reported. Every Meta link not recorded is reported in `meta_links` with
-  why, for the step's summary, and recorded nowhere: a Facebook share link or `fb.watch` holds a redirect
-  token, and a `/videos/` or `/posts/` address does not say the post is a Reel; a profile's or a page's
-  address names no post. A Meta link never keeps a kind unsettled, whatever came of it (recorded, no
-  destination, a conflict, nothing resolved). An item recorded from his link, its outcome confirmed or
+  post's shortcode, while the worker records the Graph media id: when the run's
+  `ai-integration` has `resolve-post-link` (told by its own usage line in `resolve-post-link --help`,
+  since the CLI answers `--help` after a command it does not know with its own help and exit 0), each
+  Instagram or Facebook Reel link is resolved by its clean address (`resolve-post-link --url
+  https://www.instagram.com/reel/<code>/`, or `/p/<code>/`, or `https://www.facebook.com/reel/<n>/`;
+  ADR-1114), whose answer
+  is `{destinationId, platform, postId, url, inventoryPostId, kind, inInventory}`: the post is recorded
+  under `--destination-id <destinationId> --platform-id <postId> --platform-url <url>` (its own address
+  when `url` is null; never `inventoryPostId`, the statistics' own id), a `reel` or `short` as the Short's
+  role; a `post` (an Instagram photo), a `live`, a `video` or a kind nothing says is no media of a
+  release the tool can place, and is reported. A refusal is reported with its code
+  (`PUBLICATION_POST_LINK_UNRECOGNISED`, `_NO_DESTINATION`, `_FOREIGN_ACCOUNT`, `_NOT_FOUND`), except
+  `_UNAVAILABLE` (the platform could not be read now, or the owner must reconnect it) and a resolver
+  that answered nothing (a crash, a timeout): that link is checked as `later`, which leaves the answer
+  `blocked` (the step goes on; a later `scan links` checks it again). A Facebook Reel's number is its id,
+  so one the resolver cannot find or read (a paused Page the statistics do not list yet) is still
+  recorded by its address on the Page, unless it is on another account (`_FOREIGN_ACCOUNT`). Without the
+  command a Reel's link is recorded so, and an Instagram link is reported. A Facebook `/videos/<id>`,
+  `watch?v=<id>` or `/posts/` address is never resolved: the resolver's kind for it is its address's
+  own, so it cannot tell a Reel from a long video; the owner is asked for the Reel's own address. Every Meta link not recorded is reported in
+  `meta_links` with why, for the step's summary, and recorded nowhere: a Facebook share link or
+  `fb.watch` holds a redirect token, which neither the tool nor the resolver follows (he is asked for the
+  address it opens); a profile's or a page's address names no post. A Meta link never keeps a kind
+  unsettled, whatever came of it (recorded, no destination, a conflict, nothing resolved), once checked. An item recorded from his link, its outcome confirmed or
   not, holds its role, so a second Reel takes the next number, never a conflict. Their AI label is the
   owner's, already on the post, and nothing re-labels it.
   **What his Done settles.** Once every YouTube link of his answer is in the set and each Meta link was
@@ -287,14 +301,32 @@ is `not verified`, or a question to the owner.
   **A new version of a song already out.** No record the tool reads names the song a release
   re-releases, so the owner says it: the step asks him at its start whether this release is a new version
   of a song already out, and which, and passes his word to `scan publications` (`--reissue-of <the old
-  song, as he named it>` or `--not-a-reissue`), which keeps it on the scan record (`reissue: {of, said_at}`)
-  for every later scan. A new version is asked about as an old release is, its own full video in the queue
-  notwithstanding, and the question names the old song, whose posts count: what he links is recorded in
-  this release's set, a full video told by its frame alone (the old song's length is not this one's). A
-  video another set holds (the old song's own release, when the queue has it) is refused as any such link
-  is, and asked again until he leaves it out. A release nothing else makes old, and whose full video the
-  queue does not hold, is not verified until he said either, in a run a person started; a scheduled run,
-  which cannot ask him, reads it as the queue holds it. Only `scan publications` takes his word.
+  song, as he named it>` with `--reissue-set release:<the old song's Spec id>` when the old song had a run
+  of its own, or `--not-a-reissue`), which keeps it on the scan record (`reissue: {of, set?, said_at}`) for
+  every later scan. A new version's own media is asked about as any release's (it gets its own
+  "(<year> Version)" full video, Shorts and Reels: ADR-1102), and the old song's posts are never this
+  release's, so they close none of its kinds in the scan or in `exposure`. They are asked apart, in a
+  run a person started and once per run until his Done (`links:old-version`, one Done button, naming
+  the old song; the part's `old_version`: `asked`, `open`, `pending`, `blocked` or `answered`), and they
+  hold nothing of this release back. Only one links question is open at a time, since each reads his
+  messages up to its own Done: the old song's waits (`waiting`) while the release's own is open, and
+  either, sent, supersedes an open one of the other. A question counts only for the old song and set it
+  named: once he names another, it is asked again, and `scan links` refuses the earlier answer
+  (`OFFER_SUPERSEDED`). `scan links` records them in the old song's own set (`--set-key
+  release:<old Spec id> --label <the old song>`, no idea), a full video told by its frame alone (the old
+  song's length is not this one's), roles counted in that set; so the re-upload guard, the descriptions
+  and the runs know them as the old song's. Without the old song's set nothing is recorded: each link is
+  reported in `old_version_links` and settled. What the platform lacks for that case is exact: a
+  publication belongs to one set, `release:`, `mix:` or `refresh:` with a Spec id (`setKeySchema`,
+  `SetKey.ts`), and neither `record-publication` nor the publication has a field saying a post is an
+  earlier version's (`versionOf`, ADR-818, exists only on an enqueued item, naming the post it
+  replaces), so an old song with no run of its own has no set to take its post, and this release's set
+  would count it as this version's. The old song's set must still be active: a set whose run was deleted
+  is cancelled and takes no record, so `record-publication` refuses and the answer stays `pending` until
+  he names no set. A release nothing else makes old, and whose full video the queue
+  does not hold, is not verified until he said whether it is a new version, in a run a person started;
+  a scheduled run, which cannot ask him, reads it as the queue holds it. Only `scan publications` takes
+  his word.
 - **The distributor.** From every page of My Music and the release's own page. My Music states no count
   of releases; it shows five and a "Show all releases" button (`button#show-all-btn`) that reads "Show
   fewer releases" once every release is shown. A list is whole only when, on its last page, that button
@@ -442,8 +474,9 @@ progress:<spec>:covers    stage (concept | select-1x1 | 16x9 | 9x16 | preview | 
 publish-scan:<spec>       generation, claim {intent, chat_id, run_id, run_started_at},
                           youtube {verified, as_of, source: publications, title_tokens, read_in,
                                    publications [{id, role, state, out, video_id, format, title,
-                                                  destination_id, platform}], links?}?,
-                          reissue {of (the old song, as the owner named it) | null, said_at}?,
+                                                  destination_id, platform}], links?, old_version?}?,
+                          reissue {of (the old song, as the owner named it) | null, set? (release:<its Spec id>),
+                                   said_at}?,
                           distrokid {state, as_of, title_tokens, rows_read, stated?, reason?, release_date?,
                                      albumuuid?, evidence_s3_key?, question?, …}?
 session-request:<KEY>     requested_at, domain   (one per account: the last sign-in request to the owner)

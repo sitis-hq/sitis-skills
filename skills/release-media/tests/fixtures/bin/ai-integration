@@ -211,7 +211,12 @@ elif cmd == "resolve-post-link":
     log("resolver-calls.jsonl", args)
     answer = links.get(opt("--url"))
     if answer is None:
-        refuse("NotFoundError", "no post of a connected account at that link")
+        refuse("NotFoundError", "neither the list nor the account's read holds it", "PUBLICATION_POST_LINK_NOT_FOUND")
+    if answer.get("crash"):
+        print("Segmentation fault")
+        sys.exit(139)
+    if "error" in answer:
+        refuse("ConflictError", answer.get("message", answer["error"]), answer["error"])
     ok(answer)
 elif cmd in ("ensure-session", "request-browser-login"):
     log("sessions.jsonl", args)
