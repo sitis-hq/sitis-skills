@@ -1,6 +1,7 @@
-"""Is a release out? One answer for every step, from the platforms' reads and the publications (CONTRACT.md).
+"""Is a release out? One answer for every step, from the publications and the distributor's read (CONTRACT.md).
 
-Out is any public video, any scheduled video, or any listing on the distributor, whatever its state.
+Out is any post public or scheduled, on YouTube, Instagram or Facebook, one the owner's link recorded, or
+any listing on the distributor, whatever its state.
 Not out needs both platforms read and showing nothing; anything less is "not verified", which refuses
 an act rather than permitting it. A missing record proves nothing: records began after the first
 releases, and a run can fail after its external act.
@@ -24,14 +25,14 @@ LISTED = ("live", "scheduled", "in_review", "processing", "needs_fix", "rejected
 ACTS = {"regenerate": ("youtube", "distrokid"), "upscale": ("youtube", "distrokid"),
         "upload": ("youtube", "distrokid"), "story-shorts": ("youtube",), "submit": ("distrokid",)}
 # The parts an act needs read in this run even when the release is out already: an upload and the story
-# Shorts ask what is on the channel, which the distributor's "live" does not answer; a submit asks what is
-# on the distributor, which a public video does not answer (a cover act on an out release is refused for
-# being out, so it needs nothing more).
+# Shorts ask what the queue holds of the release, which the distributor's "live" does not answer; a submit
+# asks what is on the distributor, which a public video does not answer (a cover act on an out release is
+# refused for being out, so it needs nothing more). `youtube` is the queue's part (`scan publications`).
 MUST_READ = {"upload": ("youtube",), "story-shorts": ("youtube",), "submit": ("distrokid",)}
 # The steps that hold each platform's access (the recipe's step access), named when a part is missing.
-READERS = {"youtube": "Create cover images, Create music story shorts or Distribute video to YouTube",
-           "distrokid": "Create cover images, Create text content, Create music story shorts, Distribute video "
-                        "to YouTube, Distribute single to DistroKid or Propose story shorts"}
+READERS = {"youtube": "Create cover images, Create music story shorts or Propose the release's posts",
+           "distrokid": "Create cover images, Create text content, Create music story shorts, Propose the "
+                        "release's posts, Distribute single to DistroKid or Propose story shorts"}
 
 
 def _listed(state: Any) -> bool:
@@ -46,8 +47,8 @@ UNCERTAIN = ("in_flight", "unknown")
 def compute(scan: dict[str, Any] | None, publications: list[dict[str, Any]], release: dict[str, Any] | None, *,
             run_started: str | None = None, fresh_for: str | None = None, title: str | None = None) -> dict[str, Any]:
     """`publications`: this release's own set, as youtube-records' `publications` facts (`video_id`, `role`,
-    `format`, `out`, …), read with the channel's part. `title`: the bound title (cmr.py `release_title`);
-    without it, the release record's."""
+    `format`, `out`, `platform`, …), read by the queue's part. `title`: the bound title (cmr.py
+    `release_title`); without it, the release record's."""
     scan = scan or {}
     yt = scan.get("youtube") if isinstance(scan.get("youtube"), dict) else None
     dk = scan.get("distrokid") if isinstance(scan.get("distrokid"), dict) else None
@@ -57,8 +58,8 @@ def compute(scan: dict[str, Any] | None, publications: list[dict[str, Any]], rel
     bound = title is not None
     title = title or (release or {}).get("title")
     if yt_ok and bound and yt.get("title_tokens") != tokens(title):
-        # The channel's part matched under another title says nothing of this song's uploads; what it found
-        # public or scheduled still counts as out (in doubt, an act is refused, never permitted).
+        # The queue's part read under another title is no read of this song; what it found public or
+        # scheduled still counts as out (in doubt, an act is refused, never permitted).
         yt_ok = False
     if dk_ok and not _listed(dk_state) and (not isinstance(dk.get("title_tokens"), list) or
                                              (title and dk["title_tokens"] != tokens(title))):
@@ -68,13 +69,9 @@ def compute(scan: dict[str, Any] | None, publications: list[dict[str, Any]], rel
               f"this release's title {title!r}: read it again", "as_of": dk.get("as_of")}
         dk_ok = False
 
-    # The format this release's set holds a video as, `long`, wins over the channel's reading of it: a
-    # short song's full video runs under YouTube's 180-second Short limit, and a scan that read it as a
-    # Short made a public song read as having no full video. An item only ever makes a video long: a
-    # `short` one may be a scan's own answer recorded for an owner's "is the song".
-    # An item whose video YouTube no longer has on the channel (the scan's `gone`) puts nothing out, whatever
-    # the queue last recorded of it.
-    publications = [f for f in publications if not f.get("gone")]
+    # The format this release's set holds a video as, `long`, wins over a part's own list of it: a short
+    # song's full video runs under YouTube's 180-second Short limit, and a read that took it for a Short
+    # made a public song read as having no full video. An item only ever makes a video long.
     recorded = {f["video_id"]: "long" for f in publications if f.get("video_id") and f.get("format") == "long"}
 
     def entry(v: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
@@ -85,24 +82,30 @@ def compute(scan: dict[str, Any] | None, publications: list[dict[str, Any]], rel
 
     # An item the queue holds public or scheduled is out, as the publication says (a handed-off one is
     # scheduled, a published one public by the visibility it records). One whose visibility was never
-    # recorded (imported or scanned: `on_platform`) is the channel's to place, and is in its part already.
-    held_public = [{"video_id": f.get("video_id"), "format": f.get("format"), "title": f.get("title"),
-                    "role": f.get("role")} for f in publications if f.get("out") == "public"]
-    held_scheduled = [{"video_id": f.get("video_id"), "format": f.get("format"), "title": f.get("title"),
-                       "role": f.get("role")} for f in publications if f.get("out") == "scheduled"]
+    # recorded (`on_platform`: recorded from the owner's link, or held for him after the platform took it)
+    # is out as the platform holds it: no step reads the channel to place it (the owner, 2026-12-24), and
+    # in doubt an act is refused, never permitted.
+    def held(f: dict[str, Any]) -> dict[str, Any]:
+        return {"video_id": f.get("video_id"), "format": f.get("format"), "title": f.get("title"),
+                "role": f.get("role"), **({"platform": f["platform"]} if f.get("platform") else {}),
+                **({"status": "on_platform"} if f.get("out") == "on_platform" else {})}
+
+    held_public = [held(f) for f in publications if f.get("out") in ("public", "on_platform")]
+    held_scheduled = [held(f) for f in publications if f.get("out") == "scheduled"]
     public: list[dict[str, Any]] = []
     seen: set[str] = set()
     for p in [*((yt or {}).get("public") or []), *held_public]:
         vid = p.get("video_id")
         if vid and vid not in seen:
             seen.add(vid)
-            public.append(entry(p, ("video_id", "format", "published_at", "title", "story", "role")))
+            public.append(entry(p, ("video_id", "format", "published_at", "title", "story", "role", "platform",
+                                    "status")))
     scheduled: list[dict[str, Any]] = []
     for s in [*((yt or {}).get("scheduled") or []), *held_scheduled]:
         vid = s.get("video_id")
         if vid is None or vid not in seen:
             seen.add(vid)
-            scheduled.append(entry(s, ("video_id", "publish_at", "title", "format", "story", "role")))
+            scheduled.append(entry(s, ("video_id", "publish_at", "title", "format", "story", "role", "platform")))
     uncertain = [{k: f.get(k) for k in ("id", "role", "state", "out", "video_id")}
                  for f in publications if f.get("out") in UNCERTAIN]
 
@@ -154,13 +157,13 @@ def check_fresh(answer: dict[str, Any], act: str, run_started: str | None, since
                           f" ({floor}): read {part} again in this run before the {act}", part=part)
     if act == "submit":
         # The submit's own question is the distributor's state, never `out`: listed in any state → it is
-        # released already; absent while the song is public or scheduled on the channel → the owner says
+        # released already; absent while a post of the song is public or scheduled → the owner says
         # whether it is submitted (the plan's "YouTube done, DistroKid not"); absent elsewhere → submit.
         state = answer["distrokid"].get("state")
         answer["submit"] = "listed" if _listed(state) else "ask" if answer["out"] is True else "submit"
     if act == "upload":
         # The upload's own question is whether this release's full video exists, public or scheduled: a
-        # listing on the distributor, or Shorts on the channel, leave it to be uploaded (6.0 reconciles the
-        # other formats). The owner's "one of these uploads is the song" stands for it too.
+        # listing on the distributor, or Shorts and Reels, leave it to be uploaded (6.0 reconciles the
+        # other formats).
         full = [v for v in [*answer["public"], *answer["scheduled"]] if v.get("format") == "long"]
-        answer["upload"] = "full-out" if full or answer.get("owner_says_out") else "upload"
+        answer["upload"] = "full-out" if full else "upload"

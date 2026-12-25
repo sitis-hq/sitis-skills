@@ -1,12 +1,14 @@
-"""`cmr.py scan`: what is already out, read from the channel and the distributor, and "Ensure the release".
+"""`cmr.py scan`: what is already out, read from the publishing queue and the distributor, and "Ensure the release".
 
 Why these tests. A release made before the records was public on the channel and released through the
 distributor with no record of either, and two readings in a row concluded "not out" from the missing
-records. The scan reads the platforms and records what they say: on the channel a match only counts as
-out (what is the release's is the owner's links answer, test_links.py), and on the distributor whatever it
-cannot decide (two entries, another artist) goes to the owner, and only a press found in the chat answers it. One scanner runs per release, and each part is written on the version it read.
-The release date is the distributor's: it overwrites a held or committed date and the old one goes to
-`moves`; no date is proposed while the distributor is unread.
+records. What is out on YouTube, Instagram and Facebook is now the publishing queue's alone (`scan
+publications`): the channel is never listed or matched, since a title and a length only guess the song,
+and an old release's posts come from the owner's links (test_links.py). On the distributor whatever the
+read cannot decide (two entries, another artist) goes to the owner, and only a press found in the chat
+answers it. One scanner runs per release, and each part is written on the version it read. The release
+date is the distributor's: it overwrites a held or committed date and the old one goes to `moves`; no
+date is proposed while the distributor is unread.
 """
 
 from __future__ import annotations
@@ -24,48 +26,38 @@ from test_release_media import FIX, MIX, REFRESH, RUN_ID, SPEC, Run, RunCase  # 
 
 PROFILE_TEMPLATE = "55555555-5555-4555-8555-555555555555"
 CHANNEL = "UC" + "b" * 22
-RECORDS_PY = str(FIX / "youtube-records" / "scripts" / "records.py")  # the matcher's stand-in
+RECORDS_PY = str(FIX / "youtube-records" / "scripts" / "records.py")  # the publications reader's stand-in
 OTHER_SPEC = "66666666-0000-4000-8000-000000000066"
 SCAN_KEY = f"publish-scan:{SPEC}"
 EARLIER = "2026-02-27T15:00:00Z"
 CHAT = "22222222-2222-4222-8222-222222222222"  # this step's chat (current-task.md)
 OTHER_CHAT = "22222222-2222-4222-8222-000000000077"  # another step's chat
 OTHER_RUN = "77777777-7777-4777-8777-777777777777"
-
-
-def cand(vid: str, cls: str = "full", status: str = "public", *, recorded: str | None = None, story: bool = False,
-         seconds: float = 199, publish_at: str | None = None, title: str = "Night Bus", fmt: str | None = None,
-         fmt_from: str | None = None, held: str | None = None) -> dict:
-    """A candidate as youtube-records' matcher gives it; its format is measured against the 200 s song
-    unless a test gives the one this release's set holds it as. `held`: the role of the item of this
-    release's set that names it (imported or scanned, so its visibility is the channel's); `recorded`: the
-    mix record that gives it to this release."""
-    if fmt is None:
-        fmt, fmt_from = ("long" if seconds > 180 or seconds >= 160 else "short"), "length"
-    return {"video_id": vid, "title": title, "duration_s": seconds, "class": cls, "status": status,
-            "published_at": EARLIER, "publish_at": publish_at, "story": story, "recorded": recorded,
-            "format": fmt, "format_from": fmt_from or ("publication" if held or recorded else "length"),
-            "publication": None if held is None else {"id": f"p-{vid}", "set_key": f"release:{SPEC}", "role": held,
-                                                      "state": "verified", "out": "on_platform"}}
-
-
 YOUTUBE_DESTINATION = "d0d0d0d0-0000-4000-8000-00000000000a"  # the fake list-destinations' YouTube
+INSTAGRAM_DESTINATION = "d0d0d0d0-0000-4000-8000-00000000000b"
+FACEBOOK_DESTINATION = "d0d0d0d0-0000-4000-8000-00000000000c"
+META_DESTINATIONS = [{"id": YOUTUBE_DESTINATION, "platform": "youtube", "label": "Channel", "paused": True},
+                     {"id": INSTAGRAM_DESTINATION, "platform": "instagram", "label": "Account", "paused": True},
+                     {"id": FACEBOOK_DESTINATION, "platform": "facebook_page", "label": "Page", "paused": True}]
 
 
 def pub(vid: str | None, role: str = "full-16x9", state: str = "published", *, visibility: str | None = "public",
-        set_key: str = f"release:{SPEC}", fmt: str | None = None) -> dict:
-    """One item of a `list-publications` answer, as the worker gives it; `vid` is its platform id once out."""
-    return {"id": f"p-{role}-{vid}", "setKey": set_key, "destinationId": YOUTUBE_DESTINATION, "role": role,
-            "state": state, "fromThisStep": False, "follows": None,
+        set_key: str = f"release:{SPEC}", fmt: str | None = None, destination: str = YOUTUBE_DESTINATION,
+        needs_owner: str | None = None) -> dict:
+    """One item of a `list-publications` answer, as the worker gives it; `vid` is its platform id once out.
+    A queued item (`visibility` set) carries its texts; a recorded one (`visibility=None`) none."""
+    return {"id": f"p-{role}-{vid}-{destination[-1]}", "setKey": set_key, "destinationId": destination,
+            "role": role, "state": state, "fromThisStep": False, "follows": None,
             "source": {"idea": None, "plan": None, "format": fmt},
             "metadata": {"title": "Night Bus"} if visibility else None, "links": [], "timing": None,
-            "timeBinding": None, "assetRefs": None, "review": None, "needsOwner": None,
+            "timeBinding": None, "assetRefs": None, "review": None,
+            "needsOwner": {"reason": needs_owner} if needs_owner else None,
             "platformRef": {"id": vid, "url": f"https://youtu.be/{vid}"} if vid else None,
             "visibility": visibility, "cancelReason": None, "proposedAt": EARLIER}
 
 
 class ScanRun(Run):
-    """A run of a step that holds both platforms, with the channel's profile and the release record."""
+    """A run of a step that reads both parts, with the channel's profile and the release record."""
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -79,45 +71,15 @@ class ScanRun(Run):
             "policy": {"key": "AI_MUSIC_MODEL_POLICY", "text": "generate music V6", "model": "m"},
             "approved_at": "2026-12-01"})
 
-    def youtube_files(self, candidates: list[dict], *, channel: str = CHANNEL, uploads: int = 3,
-                      truncated: bool | None = False, videos: list[dict] | None = None,
-                      extra_videos: list[dict] | None = None, excluded: list[dict] | None = None,
-                      repeat: int = 0, stated: int | str | None = "items", private: int = 0,
-                      also: tuple[str, ...] = (), required: dict | None = None,
-                      publications: list[dict] | None = None) -> list[str]:
-        """The channel's two files, the run's `list-publications` answer, and what the matcher finds in them
-        (its stand-in answers `match.json`, giving a candidate to the set whose item names its id)."""
-        items = [{"video_id": c["video_id"], "published_at": EARLIER} for c in candidates] + \
-            [{"video_id": f"x{n:010d}", "published_at": EARLIER} for n in range(uploads)] + \
-            [{"video_id": v["video_id"], "published_at": v["published_at"]} for v in extra_videos or []] + \
-            [{"video_id": i, "published_at": EARLIER} for i in also]
-        if videos is None:
-            videos = [{"video_id": i["video_id"], "title": "Something else", "privacy": "public",
-                       "published_at": i["published_at"], "duration_s": 100} for i in items]
-            by_id = {v["video_id"]: v for v in extra_videos or []}
-            videos = [by_id.get(v["video_id"], v) for v in videos]
-            for v in videos[len(videos) - private:] if private else []:
-                v["privacy"] = "private"
-        public = sum(1 for v in videos if v.get("privacy") == "public")
-        items = items + items[:repeat]  # a pass that listed a video twice
-        doc = {"ok": True, "channel_id": channel, "items": items, "videos": videos, "max": 5000,
-               **({"required": required} if required else {})}
-        if truncated is not None:
-            doc["truncated"] = truncated
-        row = {"channel_id": channel}
-        if stated is not None:
-            row["videos"] = public if stated == "items" else stated
-        (self.dir / "channels.json").write_text(json.dumps({"ok": True, "channels": [row]}))
-        (self.dir / "uploads.json").write_text(json.dumps(doc))
+    def publications_files(self, publications: list[dict] | None = None) -> list[str]:
+        """The run's unfiltered `list-publications` answer, saved whole, and the flags that hand it over."""
         (self.dir / "publications.json").write_text(json.dumps(
             {"success": True, "command": "list-publications", "data": {"publications": publications or []}}))
-        self.save("match.json", {"candidates": candidates, "excluded": excluded or []})
-        return ["--profile-template-id", PROFILE_TEMPLATE, "--channels-file", "channels.json",
-                "--uploads-file", "uploads.json", "--publications-file", "publications.json",
+        return ["--profile-template-id", PROFILE_TEMPLATE, "--publications-file", "publications.json",
                 "--records-py", RECORDS_PY]
 
-    def match_calls(self) -> list[dict]:
-        return self.load_lines("match-calls.jsonl")
+    def scan_publications(self, publications: list[dict] | None = None, *extra: str) -> tuple[int, dict]:
+        return self.cmr("scan", "publications", *self.publications_files(publications), *extra)
 
     def distrokid_files(self, pages: list[dict], release_page: dict | None = None) -> list[str]:
         args = []
@@ -321,18 +283,6 @@ class Claim(ScanCase):
         code, out = r.cmr("scan", "begin", "--wait", "30", "--poll", "0")
         self.assertEqual((code, out["parts_missing"]), (0, ["distrokid"]), out)
 
-    def test_a_channel_part_awaiting_the_owner_is_reported_with_its_offer_never_as_missing(self):
-        r = self.scan_run(title="Create cover images")
-        r.put(SCAN_KEY, {"v": 1, "generation": 1, "youtube": {
-            "verified": False, "as_of": "9999-01-01T00:00:00.000Z", "public": [], "scheduled": [], "private": [],
-            "questions": {"offer": "ab12", "open": ["aaaaaaaaaa1"]}},
-            "distrokid": {"state": "absent", "as_of": "9999-01-01T00:00:00.000Z", "title_tokens": ["night", "bus"]}})
-        r.save("intents.json", {f"scan:{SPEC}:2": {"status": "claimed", "claimingTaskId": "another-step"}})
-        r.save("intent-flips.json", {f"scan:{SPEC}:2": 1})
-        code, out = r.cmr("scan", "begin", "--wait", "30", "--poll", "0")
-        self.assertEqual(code, 0, out)
-        self.assertEqual((out["parts_missing"], out["awaiting_answers"]), ([], {"youtube": "ab12"}), out)
-
     def test_exposure_reads_no_publish_record(self):
         # The publications are what went out (ADR-689): 500 old `publish:` rows are not read at all.
         r = self.scan_run()
@@ -350,7 +300,7 @@ class Claim(ScanCase):
 
     def test_a_part_is_not_written_without_the_claim(self):
         r = self.scan_run()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([]))
+        code, out = r.scan_publications()
         self.assertEqual((code, out["code"]), (2, "SCAN_NOT_CLAIMED"))
         self.assertNotIn("youtube", r.records().get(SCAN_KEY, {}))
 
@@ -365,317 +315,154 @@ class Claim(ScanCase):
         self.assertEqual((rec["distrokid"]["state"], rec["youtube"]["verified"]), ("absent", True))
 
 
-class YouTube(ScanCase):
-    def test_a_token_of_another_channel_stops_and_records_nothing(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], channel="UC" + "c" * 22))
-        self.assertEqual((code, out["code"]), (2, "CHANNEL_MISMATCH"))
-        self.assertNotIn("youtube", r.records()[SCAN_KEY])
+class Queue(ScanCase):
+    """YouTube's part, and Instagram's and Facebook's with it, from the publishing queue alone (the owner,
+    2026-12-24; ADR-897, ADR-1099): the channel is never listed, its uploads never matched or shown, and no
+    lookalike or nearby upload is kept. What this release has out is what its own set holds, as the worker
+    settled it or as the owner's link recorded it; another set the run reaches never gives it a post."""
 
-    def test_a_list_cut_short_or_not_saying_whether_it_is_whole_is_refused(self):
-        # The cut-off is the list's own, never a flag's default: a list made with data_api's default
-        # --max, or with --since, says truncated, and one that does not say is not proof either.
-        r = self.begun()
-        for files in (r.youtube_files([], truncated=True), r.youtube_files([], truncated=None)):
-            r.cmr("scan", "begin")  # a refused read ends the claim: each read is its own scan
-            code, out = r.cmr("scan", "youtube", *files)
-            self.assertEqual((code, out["code"], out["scan"]), (2, "UPLOADS_TRUNCATED", "failed"), out)
-        self.assertNotIn("youtube", r.records()[SCAN_KEY])
-
-    def test_every_truncated_refusal_says_to_list_the_owners_uploads_with_mine(self):
-        # Only `uploads --mine` runs the owner's search, the second source a short playlist needs: advice
-        # without it would loop on the same refusal (review 6, R6-4).
-        r = self.begun()
-        for files in (r.youtube_files([], truncated=True), r.youtube_files([cand("aaaaaaaaaa1")], repeat=1),
-                      r.youtube_files([cand("aaaaaaaaaa1")], uploads=3, stated=5)):
-            r.cmr("scan", "begin")
-            code, out = r.cmr("scan", "youtube", *files)
-            self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
-            self.assertIn("uploads --mine --max 5000 --with-stats", out["error"])
-        skill = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text()
-        self.assertNotIn("`uploads --max 5000", skill)
-
-    def test_a_list_that_repeats_a_video_is_refused_though_it_says_it_is_whole(self):
-        # YouTube's uploads playlist can reorder between two page requests: a list holding a video twice
-        # skipped another, whatever its truncated says, and a set comparison cannot see it.
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], repeat=1))
-        self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
-        self.assertIn("aaaaaaaaaa1", out["error"])
-        self.assertNotIn("youtube", r.records()[SCAN_KEY])
-
-    def test_a_list_with_fewer_videos_than_the_channel_states_is_refused(self):
-        # The channel's videoCount counts its public videos, so a whole list holds at least that many;
-        # one with fewer lost a video, as the dry scan's lists did, each one short of its channel.
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1")], uploads=3, stated=5)
-        code, out = r.cmr("scan", "youtube", *files)
-        self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
-        self.assertIn("5", out["error"])
-        for stated in (None, "many"):
-            r.cmr("scan", "begin")
-            code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], stated=stated))
-            self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)  # no count, no proof
-
-    def test_the_channels_count_bounds_the_lists_public_rows_not_all_of_them(self):
-        # videoCount counts public videos only; a list padded by scheduled or private uploads could miss
-        # as many public ones and still reach the count, so only its public rows are compared.
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], uploads=3, private=2, stated=4))
-        self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
-        self.assertIn("2 public", out["error"])
-
-    def test_a_status_row_given_twice_counts_once_against_the_channels_count(self):
-        # A list made before its ids were made unique carried one status row per item, a repeated video's
-        # twice: counting rows would let that repeat stand in for the video it pushed off the list.
-        r = self.begun()
-        items = [{"video_id": f"x{n:010d}", "title": "Something else", "privacy": "public",
-                  "published_at": EARLIER, "duration_s": 100} for n in range(3)]
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([], uploads=3, videos=items + items[:1], stated=4))
-        self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
-        self.assertIn("3 public", out["error"])
-
-    def test_a_video_the_records_name_that_the_list_lacks_is_asked_by_id_first(self):
-        # The count cannot see scheduled and private uploads, nor a skipped public one while the count lags;
-        # the recipe's own videos are known from its records, so each must be in the list.
-        r = self.begun()
-        r.put("publish:rrrrrrrrrr1", {"video_id": "rrrrrrrrrr1", "release": SPEC})
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
-        self.assertEqual((code, out["code"]), (2, "UPLOADS_RECORDED_MISSING"), out)
-        self.assertIn("--require-ids rrrrrrrrrr1", out["error"])
-        self.assertNotIn("youtube", r.records()[SCAN_KEY])
-        r.cmr("scan", "begin")
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], also=("rrrrrrrrrr1",)))
+    def distrokid_absent(self, r: ScanRun) -> None:
+        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
         self.assertEqual(code, 0, out)
 
-    def test_an_old_records_video_youtube_no_longer_has_asks_nothing(self):
-        # An old `publish:` record decides nothing (youtube-records' rule 4): its video is asked for by id,
-        # so a short list is caught, and one YouTube no longer has is no question of any release.
-        r = self.begun()
-        r.put("publish:rrrrrrrrrr1", {"video_id": "rrrrrrrrrr1", "release": SPEC})
-        r.put("publish:rrrrrrrrrr2", {"video_id": "rrrrrrrrrr2", "release": OTHER_SPEC})
-        files = r.youtube_files([cand("aaaaaaaaaa1")], required={"asked": ["rrrrrrrrrr1", "rrrrrrrrrr2"], "added": [],
-                                                                 "other_channel": ["rrrrrrrrrr2"], "gone": ["rrrrrrrrrr1"]})
-        code, out = r.cmr("scan", "youtube", *files)
-        self.assertEqual(code, 0, out)
-        self.assertNotIn("recorded_gone", r.records()[SCAN_KEY]["youtube"])
+    def test_scan_end_after_scan_publications_commits_and_exposure_answers_in_every_step_that_reads_youtube(self):
+        for step in ("Create cover images", "Create music story shorts", "Propose the release's posts"):
+            with self.subTest(step=step):
+                r = self.begun(title=step)
+                self.distrokid_absent(r)
+                code, out = r.scan_publications()
+                self.assertEqual(code, 0, out)
+                part = r.records()[SCAN_KEY]["youtube"]
+                self.assertEqual((part["verified"], part["publications"], part["title_tokens"]),
+                                 (True, [], ["night", "bus"]))
+                code, out = r.cmr("scan", "end")
+                self.assertEqual((code, out["scan"]), (0, "committed"), out)
+                code, out = r.cmr("exposure", "--fresh-for", "upload")
+                self.assertEqual((code, out["out"], out["upload"]), (0, False, "upload"), out)
+                code, out = r.cmr("exposure", "--fresh-for", "story-shorts")
+                self.assertEqual(code, 0, out)
 
-    def test_a_video_this_releases_set_holds_that_youtube_no_longer_has_is_asked_about_this_release(self):
-        for where in ("gone", "other_channel"):
-            r = self.begun()
-            required = {"asked": ["rrrrrrrrrr1"], "added": [], "other_channel": [], "gone": []}
-            required[where] = ["rrrrrrrrrr1"]
-            files = r.youtube_files([cand("aaaaaaaaaa1")], required=required, publications=[pub("rrrrrrrrrr1")])
-            code, out = r.cmr("scan", "youtube", *files)
-            self.assertEqual(code, 0, out)
-            part = r.records()[SCAN_KEY]["youtube"]
-            self.assertEqual((part["verified"], part["recorded_gone"]), (False, ["rrrrrrrrrr1"]), where)
-            self.assertIn("rrrrrrrrrr1", part["questions"]["open"])
-            choice = next(c for c in out["choices"] if c["action"] == "video-gone")
-            self.assertEqual(choice["subject"], "rrrrrrrrrr1")
-            r.replies(choice["label"])
-            code, out = r.cmr("scan", "youtube", *files, "--answers", out["offer"])
-            self.assertEqual(code, 0, out)
-            part = r.records()[SCAN_KEY]["youtube"]
-            self.assertEqual((part["verified"], "recorded_gone" in part), (True, False), where)
+    def test_a_step_that_reads_youtube_finds_the_queues_part_missing_after_a_distributor_only_scan(self):
+        r = self.scan_run(title="Propose the release's posts")
+        r.put(SCAN_KEY, {"v": 1, "generation": 1, "distrokid": {
+            "state": "absent", "as_of": "9999-01-01T00:00:00.000Z", "title_tokens": ["night", "bus"]}})
+        r.save("intents.json", {f"scan:{SPEC}:2": {"status": "claimed", "claimingTaskId": "another-step"}})
+        r.save("intent-flips.json", {f"scan:{SPEC}:2": 1})
+        code, out = r.cmr("scan", "begin", "--wait", "30", "--poll", "0")
+        self.assertEqual((code, out["parts_missing"]), (0, ["youtube"]), out)
+        # A part an older scan wrote from the channel's uploads is no read of the queue: missing too.
+        r.put(SCAN_KEY, {**r.records()[SCAN_KEY], "youtube": {
+            "verified": True, "as_of": "9999-01-01T00:00:00.000Z", "title_tokens": ["night", "bus"],
+            "public": [], "scheduled": [], "private": [], "publications": []}})
+        r.save("intents.json", {f"scan:{SPEC}:2": {"status": "committed"},
+                                f"scan:{SPEC}:3": {"status": "claimed", "claimingTaskId": "another-step"}})
+        r.save("intent-flips.json", {f"scan:{SPEC}:3": 1})
+        code, out = r.cmr("scan", "begin", "--wait", "30", "--poll", "0")
+        self.assertEqual((code, out.get("parts_missing")), (0, ["youtube"]), out)
+        self.assertIs(out["exposure"]["verified"]["youtube"], False)
 
-    def test_uploads_without_a_row_for_every_item_are_refused(self):
+    def test_the_channels_scan_and_its_files_are_gone(self):
         r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], videos=[]))
-        self.assertEqual((code, out["code"]), (2, "UPLOADS_TRUNCATED"), out)
-
-    def test_the_scan_runs_the_matcher_itself_on_the_releases_own_title_length_and_records(self):
-        # Nothing the agent assembles is an input: the title is the release's, the length the approved
-        # audio's, and the records file is built by the tool from this recipe's and the Mix recipe's memory.
-        r = self.begun()
-        r.put(f"publish:{OTHER_SPEC}:a", {"video_id": "zzzzzzzzzz1", "release": OTHER_SPEC})
-        r.save("foreign-records.json", {**r.load("foreign-records.json", {}), MIX: {
-            "mix:1": {"key": "mix:1", "data": {"video_id": "zzzzzzzzzz2"}}}})
-        r.set_mix_records(1)
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")], also=("zzzzzzzzzz1",)))
-        self.assertEqual(code, 0, out)
-        call = r.match_calls()[-1]
-        flags = dict(zip(call["argv"][1::2], call["argv"][2::2]))
-        self.assertEqual((flags["--title"], flags["--audio-seconds"], flags["--release"], flags["--performer"]),
-                         ("Night Bus", "200.0", SPEC, ARTIST))
-        self.assertIn(f"publish:{OTHER_SPEC}:a", call["records"])
-        self.assertIn("mix:1", call["records"])
-
-    def test_a_match_file_from_the_agent_is_no_input(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([]), "--match-file", "match.json")
-        self.assertNotEqual(code, 0)
-
-    def test_a_records_read_that_may_be_cut_is_refused(self):
-        # query-template-records stops at its limit and says nothing: a full page may be a cut one.
-        r = self.begun()
-        for n in range(500):
-            r.put(f"publish:{OTHER_SPEC}:{n:04d}", {"video_id": f"v{n:010d}", "release": OTHER_SPEC})
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
-        self.assertEqual((code, out["code"]), (2, "RECORDS_CUT"), out)
-        self.assertNotIn("youtube", r.records()[SCAN_KEY])
-
-    def test_the_recipes_own_scan_claims_never_reach_the_read_limit(self):
-        # Every scan adds a claim:scan: record the platform keeps for good; only an upload's claim can
-        # name a video, so only those are read (review 3, H4).
-        r = self.begun()
-        for n in range(500):
-            r.put(f"claim:scan:{SPEC}:{n}", {"status": "committed"})
-        r.put(f"claim:upload:youtube:{OTHER_SPEC}:full-16x9", {"status": "committed", "result": {"videoId": "v"}})
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([]))
-        self.assertEqual(code, 0, out)
-        sent = json.loads(next((r.dir / "work" / "release-media").glob("*match-records.json")).read_text())
-        prefixes = [q[1] for q in r.load_lines("queries.jsonl")]
-        self.assertIn("claim:upload:", prefixes)
-        self.assertNotIn("claim:", prefixes)
-        self.assertFalse(any(e["key"].startswith("claim:scan:") for e in sent))
-        self.assertTrue(any(e["key"].startswith("claim:upload:") for e in sent))
-
-    def test_fewer_mix_records_than_the_platform_states_is_refused(self):
-        r = self.begun()
-        r.set_mix_records(3)
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
-        self.assertEqual((code, out["code"]), (2, "RECORDS_CUT"), out)
-
-    def test_without_the_mix_recipe_declared_nothing_is_matched(self):
-        r = self.begun()
-        r.drop_reads()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
-        self.assertEqual((code, out["code"]), (2, "MIX_READ_MISSING"), out)
-
-    def test_a_matcher_that_is_not_youtube_records_is_refused(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1")])
-        files[files.index("--records-py") + 1] = str(r.dir / "records.py")
-        code, out = r.cmr("scan", "youtube", *files)
+        code, out = r.cmr("scan", "youtube", *r.publications_files())
         self.assertEqual((code, out["code"]), (2, "USAGE"), out)
+        for flag in ("--uploads-file", "--channels-file"):
+            code, out = r.cmr("scan", "publications", *r.publications_files(), flag, "uploads.json")
+            self.assertEqual((code, out["code"]), (2, "USAGE"), out)
+        self.assertEqual(r.load("intents.json", {})[f"scan:{SPEC}:1"]["status"], "claimed")
 
-    def test_a_song_sharing_its_title_with_another_release_reads_every_unheld_video_as_a_lookalike(self):
+    def test_the_queues_answer_is_needed_and_read_by_youtube_records(self):
         r = self.begun()
-        r.put(f"release:{OTHER_SPEC}", {"v": 1, "spec": OTHER_SPEC, "date": "2025-05-02", "time": "10:00",
-                                        "title": "Night Bus", "pitch_ok": False, "status": "committed",
-                                        "held_at": "2025-04-01T00:00:00Z", "source": "Create Music Release"})
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
+        files = r.publications_files()
+        at = files.index("--publications-file")
+        code, out = r.cmr("scan", "publications", *files[:at], *files[at + 2:])
+        self.assertEqual((code, out["code"]), (2, "USAGE"), out)
+        code, out = r.scan_publications()
         self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["public"], [c["video_id"] for c in part["lookalikes"]]), ([], ["aaaaaaaaaa1"]))
-        self.assertEqual(r.messages(), [])
+        self.assertEqual(len(r.load_lines("publications-calls.jsonl")), 1)
+        # Nothing of the channel is read: no matcher, no uploads.
+        self.assertEqual(r.load_lines("match-calls.jsonl"), [])
+        for key in ("public", "scheduled", "private", "unknown", "lookalikes", "nearby_unmatched", "uploads_read"):
+            self.assertNotIn(key, r.records()[SCAN_KEY]["youtube"])
 
-    def test_a_run_nobody_started_by_hand_asks_nothing_and_records_nothing(self):
-        r = self.begun(who="schedule")
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
+    def test_the_part_holds_this_releases_set_only_with_each_items_platform(self):
+        r = self.begun()
+        r.save("destinations.json", META_DESTINATIONS)
+        code, out = r.scan_publications([
+            pub("aaaaaaaaaa1", visibility="public"),
+            pub("r1", "short-9x16", destination=INSTAGRAM_DESTINATION),
+            pub("eeeeeeeeee5", "mix-long", set_key=f"mix:{OTHER_SPEC}"),
+            pub("ffffffffff6", "full-16x9", set_key=f"release:{OTHER_SPEC}")])
         self.assertEqual(code, 0, out)
-        self.assertEqual(("publication_records" in out, out["links"], r.messages()), (False, None, []))
-        self.assertEqual([p["video_id"] for p in r.records()[SCAN_KEY]["youtube"]["public"]], ["aaaaaaaaaa1"])
+        got = {(f["video_id"], f["role"], f["platform"]) for f in r.records()[SCAN_KEY]["youtube"]["publications"]}
+        self.assertEqual(got, {("aaaaaaaaaa1", "full-16x9", "youtube"), ("r1", "short-9x16", "instagram")})
 
-    def test_a_second_public_full_video_beside_a_recorded_one_counts_as_out_and_is_never_written(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([
-            cand("aaaaaaaaaa1", held="full-16x9"), cand("aaaaaaaaaa2")]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual(([p["video_id"] for p in part["public"]], "questions" in part),
-                         (["aaaaaaaaaa1", "aaaaaaaaaa2"], False))
+    def test_where_each_item_is_decides_what_is_out(self):
+        cases = {
+            "published public": ([pub("aaaaaaaaaa1")], True, "full-out"),
+            "handed off: scheduled": ([pub("aaaaaaaaaa1", state="handed_off")], True, "full-out"),
+            # Held for the owner after the platform took it: on the platform, its visibility unread.
+            "held after its hand-off": ([pub("aaaaaaaaaa1", state="needs_owner", needs_owner="read_back_defect")],
+                                        True, "full-out"),
+            "published private": ([pub("aaaaaaaaaa1", visibility="private")], False, "upload"),
+            "proposed": ([pub(None, state="proposed")], False, "upload"),
+            "rejected": ([pub(None, state="rejected")], False, "upload"),
+            "a Short alone": ([pub("aaaaaaaaaa2", "short-9x16")], True, "upload"),
+            "a Reel alone": ([pub("r1", "short-9x16", destination=INSTAGRAM_DESTINATION)], True, "upload"),
+        }
+        for name, (items, out_, upload) in cases.items():
+            with self.subTest(name):
+                r = self.begun()
+                r.save("destinations.json", META_DESTINATIONS)
+                self.distrokid_absent(r)
+                code, out = r.scan_publications(items)
+                self.assertEqual(code, 0, out)
+                code, out = r.cmr("exposure", "--fresh-for", "upload")
+                self.assertEqual((code, out["out"], out["upload"]), (0, out_, upload), out)
 
-    def test_an_upload_of_unknown_status_leaves_the_channel_not_verified(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1", status="unknown")]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertFalse(part["verified"])
-        self.assertEqual([u["video_id"] for u in part["unknown"]], ["aaaaaaaaaa1"])
+    def test_an_item_the_worker_is_acting_on_or_whose_outcome_is_unknown_is_never_read_as_not_out(self):
+        for item in (pub(None, state="acting", visibility=None),
+                     pub("aaaaaaaaaa1", state="needs_owner", visibility=None, needs_owner="outcome_unknown")):
+            with self.subTest(state=item["state"]):
+                r = self.begun()
+                self.distrokid_absent(r)
+                self.assertEqual(r.scan_publications([item])[0], 0)
+                code, out = r.cmr("exposure")
+                self.assertEqual((code, out["out"], [u["role"] for u in out["uncertain"]]),
+                                 (0, "not verified", ["full-16x9"]), out)
 
-    def test_public_uploads_near_the_release_that_did_not_match_are_kept_for_the_owners_check(self):
-        r = self.begun()
-        near = {"video_id": "eeeeeeeeee1", "title": "Midnight Drive", "privacy": "public",
-                "published_at": "2026-12-20T15:00:00Z", "duration_s": 199}
-        far = {"video_id": "eeeeeeeeee2", "title": "Old Song", "privacy": "public",
-               "published_at": "2025-01-01T15:00:00Z", "duration_s": 199}
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([], uploads=0, extra_videos=[near, far]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual([u["video_id"] for u in part["nearby_unmatched"]], ["eeeeeeeeee1"])
-
-    def test_a_scheduled_video_is_read_scheduled_never_published(self):
-        r = self.begun(who="schedule")
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([
-            cand("aaaaaaaaaa1", status="scheduled", publish_at="2027-01-15T15:00:00Z")]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["public"], [s["video_id"] for s in part["scheduled"]]), ([], ["aaaaaaaaaa1"]))
-        self.assertNotIn("publication_records", out)
-
-    def test_a_private_or_unlisted_video_without_a_schedule_is_reported_only(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1", status="private"),
-                                                              cand("aaaaaaaaaa2", status="unlisted")]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["verified"], part["public"], len(part["private"])), (True, [], 2))
-
-    def test_several_full_videos_and_a_short_count_as_out_and_none_is_asked_about(self):
-        # A match only counts as out: which of them is the release's is the owner's links answer, never a
-        # button per video (Dante Ray's dry scan: 63 videos, 3 the matcher could place).
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([
-            cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2"), cand("aaaaaaaaaa3", "short", seconds=40)]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["verified"], len(part["public"]), "questions" in part), (True, 3, False))
-        self.assertEqual([b["label"] for b in r.messages()[-1]["buttons"]],
-                         [out["links"]["choices"][0]["label"]])
-        self.assertNotIn("publication_records", out)
-
-    def answered_once(self) -> ScanRun:
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1", "ask"), cand("aaaaaaaaaa2", "ask")])
-        _, asked = r.cmr("scan", "youtube", *files)
-        r.replies(next(c["label"] for c in asked["choices"] if c["action"] == "none-of-these"))
-        self.assertEqual(r.cmr("scan", "youtube", *files, "--answers", asked["offer"])[0], 0)
-        self.assertTrue(r.records()[SCAN_KEY]["youtube"]["verified"])
-        self.assertEqual(r.cmr("scan", "end")[0], 0)
-        return r
-
-    def taken_over_mid_read(self, r: ScanRun) -> None:
-        rec = r.records()[SCAN_KEY]
-        r.save("hooks.json", {"get-spec-context": {SCAN_KEY: {
-            **rec, "claim": {**rec["claim"], "run_id": OTHER_RUN, "chat_id": OTHER_CHAT}}}})
-
-    def test_a_scanner_taken_over_mid_read_sends_no_question(self):
-        r = self.begun()
-        self.taken_over_mid_read(r)
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1", "ask")]))
-        self.assertEqual((code, out.get("code")), (2, "SCAN_NOT_CLAIMED"), out)
-        self.assertEqual(r.messages(), [])
-
-    def test_a_scanner_taken_over_mid_read_asks_for_no_sign_in(self):
-        r = self.begun()
-        r.save("session-refused.json", True)
-        self.taken_over_mid_read(r)
-        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([{"url": "https://distrokid.com/signin/",
-                                                                      "text": "Sign in", "rows": []}]))
-        self.assertEqual((code, out.get("code")), (2, "SCAN_NOT_CLAIMED"), out)
-        self.assertEqual(r.load_lines("sessions.jsonl"), [])
-
-    # Without --answers too, an upload the open question lists is not asked again: that would supersede
-    # the question the owner may be pressing (review 4, L2).
-    def test_a_scheduled_run_asks_nothing(self):
+    def test_a_scheduled_run_reads_the_queue_and_asks_nothing(self):
         r = self.scan_run(who="schedule")
         self.assertEqual(r.cmr("scan", "begin")[0], 0)
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2")]))
-        self.assertEqual(code, 0, out)
-        self.assertEqual((r.messages(), out["links"]), ([], None))
-        self.assertEqual(len(r.records()[SCAN_KEY]["youtube"]["public"]), 2)
+        code, out = r.scan_publications([pub("aaaaaaaaaa1")])
+        self.assertEqual((code, out["links"], r.messages()), (0, None, []), out)
+        self.assertTrue(r.records()[SCAN_KEY]["youtube"]["verified"])
 
     def test_a_dry_run_reads_and_writes_nothing(self):
         r = self.scan_run()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2")]),
-                          "--dry-run")
+        r.held(date="2026-01-09", status="committed")
+        code, out = r.scan_publications([pub("aaaaaaaaaa1", state="verified", visibility=None)], "--dry-run")
         self.assertEqual(code, 0, out)
-        self.assertEqual((out["dry_run"], [p["video_id"] for p in out["youtube"]["public"]]),
-                         (True, ["aaaaaaaaaa1", "aaaaaaaaaa2"]))
+        self.assertEqual((out["dry_run"], [f["video_id"] for f in out["youtube"]["publications"]]),
+                         (True, ["aaaaaaaaaa1"]))
         self.assertNotIn(SCAN_KEY, r.records())
         self.assertEqual(r.messages(), [])
+
+    def test_a_scanner_taken_over_mid_read_sends_no_question(self):
+        r = self.begun()
+        r.held(date="2026-01-09", status="committed")
+        rec = r.records()[SCAN_KEY]
+        r.save("hooks.json", {"get-spec-context": {SCAN_KEY: {
+            **rec, "claim": {**rec["claim"], "run_id": OTHER_RUN, "chat_id": OTHER_CHAT}}}})
+        code, out = r.scan_publications()
+        self.assertEqual((code, out.get("code")), (2, "SCAN_NOT_CLAIMED"), out)
+        self.assertEqual(r.messages(), [])
+
+    def test_the_story_and_publish_plans_are_retired(self):
+        r = self.scan_run()
+        for command in ("story-plan", "publish-plan"):
+            code, out = r.cmr(command, "--profile-template-id", PROFILE_TEMPLATE)
+            self.assertEqual((code, out["code"]), (2, "USAGE"), out)
+
 
 class DistroKid(ScanCase):
     def test_a_signed_out_read_is_not_verified_and_asks_for_the_session_again(self):
@@ -1017,7 +804,7 @@ class Title(ScanCase):
                 self.assertEqual((code, out["code"]), (2, "TITLE_UNCONFIRMED"), out)
                 self.assertNotEqual(((r.records().get(SCAN_KEY) or {}).get("distrokid") or {}).get("state"), "absent")
                 r.cmr("scan", "begin")
-                code, out = r.cmr("scan", "youtube", *r.youtube_files([]))
+                code, out = r.scan_publications()
                 self.assertEqual((code, out.get("code")), (2, "TITLE_UNCONFIRMED"), out)
 
     def test_a_renamed_recipes_old_name_is_asked(self):
@@ -1026,14 +813,20 @@ class Title(ScanCase):
         code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
         self.assertEqual((code, out["code"]), (2, "TITLE_UNCONFIRMED"), out)
 
-    def test_a_name_the_song_was_found_under_on_distrokid_reads_the_channel_as_it_is(self):
-        # The distributor listed the song under the name: the title is bound, and a channel without the
-        # song is a channel without it.
+    def test_a_name_the_song_was_found_under_on_distrokid_reads_the_queue_as_it_is(self):
+        # The distributor listed the song under the name: the title is bound, and a set without a post is
+        # a set without one.
         r = self.unrecorded("Glass Harbor", None)
         r.put(SCAN_KEY, {**r.records()[SCAN_KEY], "distrokid": {
             "state": "live", "as_of": "9999-01-01T00:00:00.000Z", "title_tokens": ["glass", "harbor"],
             "albumuuid": A1}})
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([]))
+        code, out = r.scan_publications()
+        self.assertEqual(code, 0, out)
+
+    def test_an_item_of_the_releases_set_binds_a_name_that_is_only_a_candidate(self):
+        # The queue holds this instance's set: what it holds is the song's, whatever the name.
+        r = self.unrecorded("Glass Harbor", None)
+        code, out = r.scan_publications([pub(None, "full-16x9", state="proposed")])
         self.assertEqual(code, 0, out)
 
     def test_a_name_the_platform_gave_is_still_asked(self):
@@ -1076,9 +869,9 @@ class Title(ScanCase):
         code, out = r.cmr("ensure-release")
         self.assertEqual((code, out["code"]), (2, "DISTROKID_NOT_VERIFIED"), out)
 
-    def test_the_channels_part_records_the_title_it_was_read_under(self):
+    def test_the_queues_part_records_the_title_it_was_read_under(self):
         r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([]))
+        code, out = r.scan_publications()
         self.assertEqual(code, 0, out)
         self.assertEqual(r.records()[SCAN_KEY]["youtube"]["title_tokens"], ["night", "bus"])
 
@@ -1222,285 +1015,5 @@ class EnsureRelease(ScanCase):
 # The released songs the scan read as having no full video: a song of two to three minutes, its full
 # video a second or two longer and titled the way the recipe builds titles, `Artist – Song (format)
 # SubGenre` (song's seconds, video's seconds, subgenre).
-SHORT_SONGS = ((149.2, 150, "Melodic Emo-Trap"), (125.6, 126, "Melodic Trap"), (146.96, 148, "Melodic Trap"),
-               (165.0, 166, "Melodic Trap"), (155.0, 156, "Melodic Trap"), (160.96, 162, "Melodic Trap"),
-               (123.6, 124, "Club Trap"))
-
-
-class ShortSongs(ScanCase):
-    """A song under three minutes has a full video under YouTube's 180-second Short limit.
-
-    The scan took the format of every `ask` upload from that limit, and a subgenre after the title makes
-    an upload `ask`: a released song's recorded full video read as a Short, so the release read as having
-    no full video. "Distribute video to YouTube" then answered "upload" for a public song, and "Create
-    music story shorts" stopped at MAIN_VIDEO_MISSING. The format now comes from the matcher, which takes
-    it from the release's own record, else from the song's length; and the subgenre is given to it, so the
-    recipe's own titles are the song's.
-    """
-
-    def short_song(self, song: float, *, subgenre: str | None = None, task_two: bool = True) -> ScanRun:
-        r = self.begun()
-        r.put(f"asset:{SPEC}:audio-final-1", {**r.records()[f"asset:{SPEC}:audio-final-1"], "duration_s": song})
-        if subgenre:
-            r.save("spec.json", {"spec_id": SPEC, "spec_name": "Night Bus", "title": "Night Bus",
-                                 **({"subgenre": subgenre} if task_two else {})})
-        return r
-
-    def full(self, vid: str, seconds: float, sub: str, **kw) -> dict:
-        return cand(vid, kw.pop("cls", "ask"), seconds=seconds, title=f"{ARTIST} – Night Bus (Official Music Video) {sub}",
-                    held=kw.pop("held", "full-16x9"), fmt=kw.pop("fmt", "long"), **kw)
-
-    def upload_answer(self, r: ScanRun) -> str:
-        code, out = r.cmr("exposure", "--fresh-for", "upload")
-        self.assertEqual(code, 0, out)
-        return out["upload"]
-
-    def test_each_released_short_songs_recorded_full_video_keeps_it_out(self):
-        for song, seconds, sub in SHORT_SONGS:
-            with self.subTest(sub=sub, seconds=seconds):
-                r = self.short_song(song)
-                code, out = r.cmr("scan", "youtube", *r.youtube_files([self.full("aaaaaaaaaa1", seconds, sub)]))
-                self.assertEqual(code, 0, out)
-                part = r.records()[SCAN_KEY]["youtube"]
-                self.assertEqual([(v["video_id"], v["format"]) for v in part["public"]], [("aaaaaaaaaa1", "long")])
-                self.assertEqual(self.upload_answer(r), "full-out")
-
-    def test_a_new_short_release_once_public_stays_out(self):
-        # The release's own Task 6 proposed its full video and the worker handed it off; on the release day
-        # it turns public.
-        r = self.short_song(149.2, subgenre="Melodic Trap")
-        for status, item in (("scheduled", pub("nnnnnnnnnn1", state="handed_off", visibility=None)),
-                             ("public", pub("nnnnnnnnnn1"))):
-            with self.subTest(status=status):
-                c = self.full("nnnnnnnnnn1", 150, "Melodic Trap", status=status, held=None, fmt="short",
-                              publish_at="2027-01-15T15:00:00Z" if status == "scheduled" else None)
-                code, out = r.cmr("scan", "youtube", *r.youtube_files([c], publications=[item]))
-                self.assertEqual(code, 0, out)
-                self.assertEqual(self.upload_answer(r), "full-out")
-
-    def test_the_releases_subgenre_is_given_to_the_matcher(self):
-        cases = {"from Generate audio's Subgenre row": (dict(subgenre="Melodic Trap"), None, ["Melodic Trap"]),
-                 "from the subgenre record": (dict(subgenre="Club Trap", task_two=False), "Club Trap", ["Club Trap"]),
-                 "the row before the record": (dict(subgenre="Melodic Trap"), "Club Trap", ["Melodic Trap"]),
-                 "none known": ({}, None, [])}
-        for name, (kw, record, want) in cases.items():
-            with self.subTest(name):
-                r = self.short_song(149.2, **kw)
-                if record:
-                    r.put(f"audio:{SPEC}:subgenre", {"subgenre": record})
-                code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
-                self.assertEqual(code, 0, out)
-                argv = r.match_calls()[-1]["argv"]
-                self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--ignore"], want)
-
-    def test_what_reads_already_out_today_stays_so(self):
-        cases = {
-            "a recorded full video over three minutes, its title asked": [self.full("aaaaaaaaaa1", 239, "Trap Soul")],
-            "a recorded full video, its title the song's": [cand("aaaaaaaaaa1", held="full-16x9")],
-            "the one public full video, unrecorded (written)": [cand("aaaaaaaaaa1")],
-            "a recorded full video scheduled": [cand("aaaaaaaaaa1", status="scheduled", held="full-16x9",
-                                                     publish_at="2027-01-15T15:00:00Z")],
-            "an older per-format row's full video": [cand("aaaaaaaaaa1", "ask", seconds=199,
-                                                          held="full-16x9", fmt="long")],
-            "a full video and its Shorts": [cand("aaaaaaaaaa1", held="full-16x9"),
-                                            cand("aaaaaaaaaa2", "short", seconds=60, held="short-9x16")],
-        }
-        for name, cands in cases.items():
-            with self.subTest(name):
-                r = self.begun()
-                code, out = r.cmr("scan", "youtube", *r.youtube_files(cands))
-                self.assertEqual(code, 0, out)
-                self.assertEqual(self.upload_answer(r), "full-out")
-
-    def test_an_older_per_format_rows_full_video_of_a_short_song_is_out(self):
-        r = self.short_song(149.2)
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([
-            self.full("aaaaaaaaaa1", 150, "Melodic Trap", held="full-16x9")]))
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.upload_answer(r), "full-out")
-
-    def test_shorts_alone_still_leave_the_full_video_to_upload(self):
-        r = self.short_song(149.2)
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([
-            cand("aaaaaaaaaa1", "ask", seconds=60, held="short-9x16", fmt="short",
-                 title=f"{ARTIST} – Night Bus (Visualizer) Melodic Trap"),
-            cand("aaaaaaaaaa2", "short", seconds=30, held="short-9x16", fmt="short")]))
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.upload_answer(r), "upload")
-
-    def test_a_second_full_video_beside_a_recorded_short_songs_one_counts_as_out_and_is_never_written(self):
-        r = self.short_song(149.2)
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([
-            self.full("aaaaaaaaaa1", 150, "Melodic Trap"), cand("aaaaaaaaaa2", seconds=150, fmt="long")]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual(([p["video_id"] for p in part["public"]], "questions" in part),
-                         (["aaaaaaaaaa1", "aaaaaaaaaa2"], False))
-
-    def test_the_spec_context_is_read_once_per_scan(self):
-        r = self.short_song(149.2, subgenre="Melodic Trap")
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
-        self.assertEqual(code, 0, out)
-        self.assertEqual(len(r.load_lines("spec-context-calls.jsonl")), 1)
-
-    def test_a_matcher_that_gives_no_format_is_refused(self):
-        r = self.begun()
-        c = cand("aaaaaaaaaa1", "ask", seconds=150)
-        del c["format"]
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([c]))
-        self.assertEqual((code, out["code"]), (2, "MATCH_FAILED"), out)
-
-
-class Publications(ScanCase):
-    """The scan reads what went out from the publications (ADR-689; youtube-records' contract, rules 17, 19).
-
-    No run writes a `publish:<videoId>` record any more, so the matcher is given the run's unfiltered
-    `list-publications` answer: a video an item of this release's set names is this release's own whatever
-    its title says, and one another set the run reaches holds (the Mix's, a refresh's) is excluded. What the
-    owner links is recorded by `scan links` (test_links.py), never from a match.
-    """
-
-    def test_the_matcher_is_given_the_publications_and_the_video_this_set_names_is_its_own(self):
-        r = self.begun()
-        held = cand("aaaaaaaaaa1", "ask", title="Night Bus drops Sat")
-        code, out = r.cmr("scan", "youtube", *r.youtube_files(
-            [held], publications=[pub("aaaaaaaaaa1", state="verified", visibility=None)]))
-        self.assertEqual(code, 0, out)
-        argv = r.match_calls()[-1]["argv"]
-        self.assertEqual(argv[argv.index("--publications-file") + 1], "publications.json")
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual(([p["video_id"] for p in part["public"]], part["verified"]), (["aaaaaaaaaa1"], True))
-        self.assertNotIn("questions", part)
-        self.assertNotIn("publication_records", out)
-        self.assertEqual([(f["role"], f["video_id"]) for f in part["publications"]], [("full-16x9", "aaaaaaaaaa1")])
-
-    def test_a_video_another_set_holds_is_excluded(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files(
-            [cand("aaaaaaaaaa1")], publications=[pub("aaaaaaaaaa1", "mix-long", set_key=f"mix:{OTHER_SPEC}")]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual((part["public"], [e["video_id"] for e in part["excluded"]]), ([], ["aaaaaaaaaa1"]))
-
-    def test_without_the_publications_nothing_is_matched(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1")])
-        at = files.index("--publications-file")
-        code, out = r.cmr("scan", "youtube", *files[:at], *files[at + 2:])
-        self.assertEqual((code, out["code"]), (2, "USAGE"), out)
-        self.assertNotIn("youtube", r.records()[SCAN_KEY])
-
-    def test_an_item_handed_off_reads_scheduled_and_a_published_one_by_its_visibility(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files(
-            [cand("aaaaaaaaaa1", status="private"), cand("aaaaaaaaaa2", "short", seconds=60, status="private")],
-            publications=[pub("aaaaaaaaaa1", state="handed_off", visibility=None),
-                          pub("aaaaaaaaaa2", "short-9x16", visibility="unlisted")]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual([s["video_id"] for s in part["scheduled"]], ["aaaaaaaaaa1"])
-        self.assertEqual([(v["video_id"], v["status"]) for v in part["private"]], [("aaaaaaaaaa2", "unlisted")])
-        self.assertEqual(part["public"], [])
-
-    def test_a_channels_scheduled_stands_over_a_queues_private(self):
-        # The owner scheduled by hand a video the queue published private: it is out, never read as not out.
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files(
-            [cand("aaaaaaaaaa1", status="scheduled", publish_at="2027-01-15T15:00:00Z")],
-            publications=[pub("aaaaaaaaaa1", visibility="private")]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual(([s["video_id"] for s in part["scheduled"]], part["private"]), (["aaaaaaaaaa1"], []))
-
-    def test_an_item_whose_video_youtube_no_longer_has_puts_nothing_out(self):
-        r = self.begun()
-        required = {"asked": ["rrrrrrrrrr1"], "added": [], "other_channel": [], "gone": ["rrrrrrrrrr1"]}
-        files = r.youtube_files([], required=required, publications=[pub("rrrrrrrrrr1")])
-        code, out = r.cmr("scan", "youtube", *files)
-        self.assertEqual(code, 0, out)
-        r.replies(next(c for c in out["choices"] if c["action"] == "video-gone")["label"])
-        code, out = r.cmr("scan", "youtube", *files, "--answers", out["offer"])
-        self.assertEqual(code, 0, out)
-        self.assertEqual(r.records()[SCAN_KEY]["youtube"]["publications"][0]["gone"], True)
-        code, out = r.cmr("scan", "distrokid", *r.distrokid_files([page([row(A2, "Paper Moon")])]))
-        self.assertEqual(code, 0, out)
-        got = r.cmr("exposure", "--fresh-for", "upload")[1]
-        self.assertEqual(got.get("upload"), "upload", got)
-
-    def test_a_cancelled_items_video_is_this_releases_and_never_recorded_again(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files(
-            [cand("aaaaaaaaaa1", status="private")],
-            publications=[pub("aaaaaaaaaa1", state="cancelled", visibility=None)]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual([v["video_id"] for v in part["private"]], ["aaaaaaaaaa1"])
-        self.assertNotIn("questions", part)
-
-    def test_a_handed_off_video_youtube_made_public_reads_public(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files(
-            [cand("aaaaaaaaaa1")], publications=[pub("aaaaaaaaaa1", state="handed_off", visibility=None)]))
-        self.assertEqual(code, 0, out)
-        part = r.records()[SCAN_KEY]["youtube"]
-        self.assertEqual(([v["video_id"] for v in part["public"]], part["scheduled"]), (["aaaaaaaaaa1"], []))
-
-    def test_a_video_the_set_holds_that_the_list_lacks_is_asked_by_id(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")],
-                                                              publications=[pub("hhhhhhhhhh1")]))
-        self.assertEqual((code, out["code"]), (2, "UPLOADS_RECORDED_MISSING"), out)
-        self.assertIn("--require-ids hhhhhhhhhh1", out["error"])
-
-    def test_a_publications_file_that_is_a_refusal_ends_the_scan(self):
-        r = self.begun()
-        files = r.youtube_files([cand("aaaaaaaaaa1")])
-        (r.dir / "publications.json").write_text(json.dumps({"success": False, "error": {"type": "X"}}))
-        code, out = r.cmr("scan", "youtube", *files)
-        self.assertEqual((code, out["code"], out["scan"]), (2, "PUBLICATIONS_UNREADABLE", "failed"), out)
-
-    def test_the_destination_is_read_only_when_something_is_handed_back(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1"), cand("aaaaaaaaaa2")]))
-        self.assertEqual(code, 0, out)
-        self.assertEqual(r.load_lines("destinations-calls.jsonl"), [])
-
-    def test_the_refresh_recipes_memory_is_not_read(self):
-        # A refresh is reached through its publication set; no record of its gives a video to anything.
-        r = self.begun()
-        r.drop_read("Refresh Music Release")
-        code, out = r.cmr("scan", "youtube", *r.youtube_files([cand("aaaaaaaaaa1")]))
-        self.assertEqual(code, 0, out)
-        self.assertNotIn(REFRESH, [q[0] for q in r.load_lines("queries.jsonl")])
-
-    def test_a_full_video_out_in_the_publications_keeps_the_release_out_with_no_publish_record(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files(
-            [cand("aaaaaaaaaa1", "ask", seconds=150, fmt="short")], publications=[pub("aaaaaaaaaa1")]))
-        self.assertEqual(code, 0, out)
-        self.assertFalse(any(k.startswith("publish:") for k in r.records()))
-        code, out = r.cmr("exposure", "--fresh-for", "upload")
-        self.assertEqual(code, 0, out)
-        self.assertEqual((out["out"], out["upload"]), (True, "full-out"))
-
-    def test_an_item_the_worker_is_acting_on_is_never_read_as_not_out(self):
-        r = self.begun()
-        code, out = r.cmr("scan", "youtube", *r.youtube_files(
-            [], publications=[pub(None, state="acting", visibility=None)]))
-        self.assertEqual(code, 0, out)
-        r.put(SCAN_KEY, {**r.records()[SCAN_KEY], "distrokid": {
-            "state": "absent", "as_of": "9999-01-01T00:00:00.000Z", "title_tokens": ["night", "bus"]}})
-        code, out = r.cmr("exposure")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(out["out"], "not verified")
-        self.assertEqual([u["role"] for u in out["uncertain"]], ["full-16x9"])
-
-    def test_the_story_and_publish_plans_are_retired(self):
-        r = self.scan_run()
-        for command in ("story-plan", "publish-plan"):
-            code, out = r.cmr(command, "--profile-template-id", PROFILE_TEMPLATE)
-            self.assertEqual((code, out["code"]), (2, "USAGE"), out)
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,7 @@ LATER = "2026-12-09T10:05:00.000Z"
 EARLIER = "2026-12-08T10:00:00.000Z"
 YT_EMPTY = {"verified": True, "as_of": LATER, "public": [], "scheduled": [], "private": []}
 DK_ABSENT = {"state": "absent", "as_of": LATER, "title_tokens": []}
+QUEUE = {"source": "publications"}  # a part `scan publications` wrote
 
 
 def ex(youtube=None, distrokid=None, publications=(), release=None, **kw) -> dict:
@@ -112,7 +113,7 @@ class Upload(unittest.TestCase):
 
 
 class Publications(unittest.TestCase):
-    """What went out is the publications', read with the channel (ADR-689): no `publish:` record is read.
+    """What went out is the publications' (ADR-689): no `publish:` record is read.
     A handed-off item is scheduled, a published one public by the visibility it records, and an item the
     worker is acting on, or whose outcome is unknown, is never read as not out."""
 
@@ -127,7 +128,7 @@ class Publications(unittest.TestCase):
                          (True, ["aaaaaaaaaa1"], "full-out"))
 
     def test_a_private_or_queued_item_is_not_out_on_its_own(self):
-        for out in ("private", "unlisted", "queued", "closed", "on_platform"):
+        for out in ("private", "unlisted", "queued", "closed"):
             self.assertIs(ex(YT_EMPTY, DK_ABSENT, [fact("aaaaaaaaaa1", out=out)])["out"], False, out)
 
     def test_an_item_in_flight_or_unknown_is_never_not_out(self):
@@ -157,6 +158,23 @@ class BoundTitle(unittest.TestCase):
         got = ex({**YT_EMPTY, "title_tokens": ["night", "bus"]}, {**DK_ABSENT, "title_tokens": ["night", "bus"]},
                  title="Night Bus")
         self.assertIs(got["out"], False)
+
+class Queue(unittest.TestCase):
+    """What went out is the publications' alone (the owner, 2026-12-24): a post the owner's link recorded,
+    whose visibility nobody read, is out as the platform holds it, and a Reel counts like a Short."""
+
+    def test_a_post_recorded_from_his_link_is_out(self):
+        got = ex(YT_EMPTY, DK_ABSENT, [fact("aaaaaaaaaa1", out="on_platform")], fresh_for="upload")
+        self.assertEqual((got["out"], got["upload"], got["public"][0]["status"]), (True, "full-out", "on_platform"))
+
+    def test_a_reel_is_out_and_leaves_the_full_video_to_upload(self):
+        reel = {**fact("r1", out="public", fmt="short", role="short-9x16"), "platform": "instagram"}
+        got = ex(YT_EMPTY, DK_ABSENT, [reel], fresh_for="upload")
+        self.assertEqual((got["out"], got["upload"], got["public"][0]["platform"]), (True, "upload", "instagram"))
+
+    def test_a_private_item_is_not_out(self):
+        self.assertIs(ex(YT_EMPTY, DK_ABSENT, [fact("aaaaaaaaaa1", out="private")])["out"], False)
+
 
 class Rules(unittest.TestCase):
     def test_nothing_read_is_not_verified_never_not_out(self):
@@ -243,16 +261,19 @@ class Command(RunCase):
         # A publish record is no longer read: only the publications the scan read with the channel count.
         r.put("publish:aaaaaaaaaa5", {"video_id": "aaaaaaaaaa5", "release": SPEC, "format": "long",
                                       "published_at": EARLIER, "title": "Night Bus", "source": "x"})
-        # A channel's part read before the scan read the publications is no read of what went out.
-        r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": YT_EMPTY, "distrokid": DK_ABSENT, "generation": 1})
-        code, out = r.cmr("exposure")
-        self.assertEqual((code, out["out"], out["verified"]["youtube"]), (0, "not verified", False), out)
+        # A part an older scan wrote from the channel's uploads, with or without the publications, is no read
+        # of the queue: what went out is the publications' as `scan publications` read them.
         bound = {"title_tokens": ["night", "bus"]}
-        r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": {**YT_EMPTY, "publications": [], **bound},
+        for channel_part in (YT_EMPTY, {**YT_EMPTY, "publications": [], **bound}):
+            r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": channel_part, "distrokid": {**DK_ABSENT, **bound},
+                                           "generation": 1})
+            code, out = r.cmr("exposure")
+            self.assertEqual((code, out["out"], out["verified"]["youtube"]), (0, "not verified", False), out)
+        r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": {**YT_EMPTY, "publications": [], **bound, **QUEUE},
                                        "distrokid": {**DK_ABSENT, **bound}, "generation": 1})
         code, out = r.cmr("exposure")
         self.assertEqual((code, out["out"]), (0, False), out)
-        r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": {**YT_EMPTY, "publications": [
+        r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": {**YT_EMPTY, **QUEUE, "publications": [
             fact("aaaaaaaaaa4", out="public")]}, "distrokid": DK_ABSENT, "generation": 1})
         code, out = r.cmr("exposure")
         self.assertEqual((code, out["out"], [p["video_id"] for p in out["public"]]), (0, True, ["aaaaaaaaaa4"]))
@@ -260,7 +281,8 @@ class Command(RunCase):
     def test_fresh_for_refuses_a_read_older_than_the_run(self):
         r = self.run_()
         bound = {"title_tokens": ["night", "bus"]}  # read under the release's title, long ago
-        r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": {**YT_EMPTY, "as_of": EARLIER, "publications": [], **bound},
+        r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": {**YT_EMPTY, "as_of": EARLIER, "publications": [], **bound,
+                                                   **QUEUE},
                                        "distrokid": {**DK_ABSENT, "as_of": EARLIER, **bound}, "generation": 1})
         code, out = r.cmr("exposure", "--fresh-for", "upload")
         self.assertEqual((code, out["code"]), (2, "SCAN_STALE"))

@@ -20,16 +20,15 @@ STATES = ("candidate", "approved", "replaced")  # replaced: an approved file kep
 STAGES = ("concept", "select-1x1", "16x9", "9x16", "preview", "finalize", "done")
 HANDOFF_RESULTS = ("ok", "upscaled", "re-rendered", "refused")
 ACTIONS = ("upscale", "regenerate", "approve", "keep", "stop", "resample", "use-model", "use-option",
-           # The scan's questions: is this upload the song's, none of them is, is this Short a story
-           # Short, is this distributor entry the song; and the story Shorts' slots, confirmed or not.
-           "is-song", "not-song", "none-of-these", "is-story", "not-story", "is-entry", "confirm-slots",
-           "other-dates",
+           # The scan's questions: is this distributor entry the song, none of them is; is this Short a
+           # story Short, and the story Shorts' slots, confirmed or not.
+           "none-of-these", "is-story", "not-story", "is-entry", "confirm-slots", "other-dates",
            # The links question: the owner pasted the links of what is out, and what he did not link never was.
            "links-done",
            # Which title is the song's, when the instance's name, Task 1's and the record's disagree.
            "is-title",
-           # A release's recorded album or video the platform no longer has: read it as it is now.
-           "album-gone", "video-gone")
+           # A release's recorded album the distributor no longer lists: read it as it is now.
+           "album-gone")
 DISTRIBUTOR = ("live", "scheduled", "in_review", "processing", "needs_fix", "rejected", "taken_down", "unknown",
                "absent", "not verified")
 LEGACY_ANSWERS = ("keep", "upscale", "regenerate")

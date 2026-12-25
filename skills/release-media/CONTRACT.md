@@ -173,7 +173,7 @@ its name (`lib/release_media/covers.py`); two files for one role, or a name no r
 `unresolved`.
 
 - Nothing is adopted or offered while `exposure` is `not verified` (`EXPOSURE_NOT_VERIFIED`).
-- An out release (public or scheduled on YouTube, or listed on the distributor) adopts what passes and
+- An out release (a post public, scheduled or recorded in its set, or listed on the distributor) adopts what passes and
   reports the rest; no change is offered (`RELEASE_OUT`; a scheduled video is removed on YouTube by hand
   first).
 - Otherwise a file that passes and was made by the model today's image setting resolves to is adopted
@@ -182,9 +182,6 @@ its name (`lib/release_media/covers.py`); two files for one role, or a name no r
   model is read from the old run's own `covers:<spec>` record when it has one, else it is `unknown`.
 - A release that goes out while covers await the owner gets no choice either: the next command that
   reads a cover adopts what passes and reports the rest.
-- When the YouTube part keeps `nearby_unmatched` uploads, the offer lists them with "None of the listed
-  videos is <title>" and "One of the listed videos is <title>"; nothing is carried out until the first
-  is pressed (`NEARBY_UNCHECKED`), and the second makes the release out (`RELEASE_OUT`).
 - Only "Create cover images" asks (`offer --legacy-covers`); every other step refuses a cover that awaits
   the owner (`LEGACY_COVER_AWAITING`, naming that step) or failed (`LEGACY_COVER_FAILED`, exit 5).
 - The chain is `cover-1x1-clean` → `cover-16x9` → `cover-9x16` → `cover-9x16-preview`: a Regenerate
@@ -200,69 +197,42 @@ One record per release, the only place that says whether it is out. An incomplet
 parser does not recognise or a record that cannot be placed is never "not out" and never `absent`: it
 is `not verified`, or a question to the owner.
 
-- **YouTube.** From the channel named by YouTube Onboarding's `profile:channel` (another channel is
-  `CHANNEL_MISMATCH`). The uploads list must say it is whole (`truncated: false` from youtube-data's
-  `uploads`, with a status row for every item), lists each video once, and holds at least as many
-  public rows as the channel's own count (`videos` in `channels --mine`, which counts only its public
-  ones); anything else is `UPLOADS_TRUNCATED`. YouTube's uploads playlist skips a video at a page
-  boundary however it is paged, so `uploads` completes a short list with the owner's own search
-  (`search.list` with `forMine`, each added id confirmed by `videos.list`). Every video this release's
-  publication set holds on the platform, and every one the recipe's older records name (`publish:`,
-  `youtube:`, `claim:upload:`, kept only for this check: they decide nothing else), must be in the list: one missing is
-  `UPLOADS_RECORDED_MISSING`, and the list is read again with `--require-ids <the ids>`, which asks for
-  them by id. One of the set's that YouTube then confirms it does not have on this channel (`videos.list`
-  answers nothing, or another channel's) is asked about, that release only (`video-gone`: read it from
-  the channel as it is now; the queue's item stays until the owner cancels it in Publishing, and puts
-  nothing out: the part marks it `gone`): that release stays not verified until the owner answers, and
-  every other release is read as usual. An older record's video YouTube no longer has is no question. An id `videos.list` could not answer about fails the uploads read. The tool runs
-  youtube-records' `match-uploads` itself: the release's bound title (below), the song's own length (the approved audio's record, or the latest passed audio
-  run's file, measured), the publications (`--publications-file`: the step's unfiltered
-  `list-publications` answer, this recipe's sets and those of the recipes it reads; ADR-689) and the
-  records the matcher still reads, this recipe's (`release:`, `mix:`, `publish:`, `youtube:`,
-  `claim:upload:`; of the claims only an upload's, the scans' own claims, which the platform keeps for
-  good, would reach the read's limit) and the Mix recipe's whole memory (its id and record count are the
-  briefing's "Reads from other processes" line). The platform's read has no paging: 500 rows, its most,
-  is `RECORDS_CUT`, and fewer Mix records than the briefing states too. A video an item of this
-  release's set (`release:<spec>`) names is the release's, whatever the item's state; one another set
-  holds is that set's (`excluded`, `owned_by: publication:<set>:<role>`). The publications decide what
-  went out (youtube-records' rule 17): a handed-off item is scheduled, a published one has the
-  visibility it records, and an imported or scanned one (`on_platform`) and one the queue still holds
-  take the channel's reading; of the queue's and the channel's reading, the one further out stands
-  (public, then scheduled, then private or unlisted). The part keeps this release's set as
-  read (`publications`: id, role, state, out, video, format, title) for `exposure`. A title with words
-  beyond the song's makes an upload `ask`; with another release of the same title, every upload no set
-  holds is `ask`. The matcher drops the channel's noise words only beside the title (a bracket, a tag, a
-  segment after a separator): "Love Story" is `ask` for "Love". The release's subgenre (Task 2's
-  Subgenre row, else its `audio:<Spec id>:subgenre` record) is given to it to ignore, so the recipe's
-  own titles, `Artist – Song (format) SubGenre`, are the song's. Each upload's format, long or short, is
-  the matcher's: measured against the song's length (from 80 % of it, or over 180 s, it is long), never
-  YouTube's 180-second Short limit alone, under which a two-minute song's full video falls, and long
-  whenever an item of this release's set says so; an item's `short` stands only for an upload of unknown length. In "is it out" an
-  item's `long` wins over a scan's reading of the same video.
-  **A match only counts as out; nothing is recorded or asked from it.** A held upload, and an unheld one
-  the matcher classes `full` or `short`, count by their status (public, scheduled, private), several full
-  videos alike. An unheld `ask` one counts the same in an old release, where it may be the song; in a new
-  one it is a `lookalike`, reported and not out (a new release's videos are the queue's), and `unknown`
-  while its length is unknown. An upload whose status was not read leaves the part unverified.
-- **The owner's links.** A release is old when the channel has it public or scheduled (a held upload, or
-  a `full` or `short` match), the distributor lists it `live`, or it is committed and its date has
-  passed (the day after its date); it is new, and nothing of it is asked, when its set holds a live
-  `full-16x9` with texts (an item the queue was given and the owner did not reject or cancel:
-  `record-publication` gives an item none). For an old release, in a run a person
-  started and at most once per run, the scan asks the owner (`links:youtube`, one Done button) for the
-  links of every kind its set holds nothing of: the full video (`full-16x9`), the preview
-  (`preview-9x16`), the Short (`short-9x16`), the story Shorts (`story-a`, `story-b`); a kind is held by a
-  live item of its roles, numbered ones included, or any item with texts. The question names the
-  uploads that look like them (`matched`: `full`/`short` matches; `shown`: `ask` ones) and the links
-  refused last time. His answer is his messages after the question up to his Done press, read from the
-  chat by `scan links`: nothing is read before Done or after it, so a link he posts later in the step's
-  chat is no answer. Each YouTube link is read with youtube-data's `videos --with-files` and recorded
-  only when it is on the project's channel, its upload did not fail, no other set the run reaches holds
-  it (nor the matcher's `excluded`), and its length and frame fit a role: a Short runs at most 180 s and
-  is vertical or square (`story-a`, then `story-b` when its title holds "(story)"; `preview-9x16` up to
-  45 s; else `short-9x16`), the full video is landscape or square and runs 80 % to 125 % of the song
-  (`full-16x9`). Private, unlisted and scheduled videos are recorded too: a record says what is on the
-  platform, and the channel read says where. Each is returned in `publication_records`: the flags of
+- **YouTube, Instagram and Facebook: the publishing queue (`scan publications`).** No step reads the
+  channel (the owner, 2026-12-24; ADR-897, ADR-1099): no uploads list, no match of uploads to a release
+  (a title and a length only guess the song, and no record may rest on a guess), no lookalikes and no
+  nearby uploads. The part is the queue's: the step's unfiltered `list-publications` answer, saved whole
+  (`--publications-file`; this recipe's sets and those of the recipes it reads; ADR-689), read by
+  youtube-records' own reader (`records.py publications`, `--records-py`: `PUBLICATIONS_UNREADABLE`),
+  so "where an item is" means what it means in every recipe. What this release has out is what its own
+  set (`release:<spec>`) holds, each item with its role, state, `out`, platform id, format and its
+  destination's platform (`list-destinations`); an item another set holds (the Mix's, a refresh's) is
+  never this release's. A handed-off item is scheduled, a published one has the visibility it records,
+  and one recorded from the owner's link, or held for him after the platform took it (`on_platform`), is
+  out as the platform holds it. The part keeps the set as read (`publications`) for `exposure`, the
+  title it was read under (`title_tokens`) and `source: publications`; a YouTube part an older scan wrote
+  from the channel is no read of the queue (not verified, and missing for every step that reads it). A
+  new release's part is verified by the queue's answer alone.
+- **The owner's links.** A release is old when the distributor lists it (any state) or dates it on a day
+  past, the release record keeps a listing or is committed with its date passed, or its set holds a post
+  recorded from his link (an item with a platform id and no texts); it is new, and nothing of it is asked,
+  when its set holds a live `full-16x9` with texts on a YouTube destination (an item the queue was given
+  and the owner did not reject or cancel: `record-publication` gives an item none). For an old release, in
+  a run a person started and at most once per run, the scan asks the owner (`links:youtube`, one Done
+  button) for the links of every kind its set holds nothing of on YouTube: the full video (`full-16x9`),
+  the preview (`preview-9x16`), the Short (`short-9x16`), the story Shorts (`story-a`, `story-b`); a kind
+  is held by a live item of its roles on a YouTube destination, numbered ones included, or any such item
+  with texts (a Reel on Instagram or Facebook holds no YouTube kind). When the project has an Instagram
+  or Facebook destination, the same question asks for the link of every post of the song there. It names
+  the links refused last time, and no upload of the channel. The part stays not verified until every
+  kind is held or settled by his Done; a scheduled run asks nothing and leaves it so. His answer is his
+  messages after the question up to his Done press, read from the chat by `scan links`: nothing is read
+  before Done or after it, so a link he posts later in the step's chat is no answer. Each YouTube link is
+  read with youtube-data's `videos --with-files` and recorded only when it is on the project's channel,
+  its upload did not fail, no other set the run reaches holds it, and its length and frame fit a role: a
+  Short runs at most 180 s and is vertical or square (`story-a`, then `story-b` when its title holds
+  "(story)"; `preview-9x16` up to 45 s; else `short-9x16`), the full video is landscape or square and runs
+  80 % to 125 % of the song (`full-16x9`). Private, unlisted and scheduled videos are recorded too: a
+  record says what is on the platform. Each is returned in `publication_records`: the flags of
   `ai-integration record-publication` (`--set-key release:<spec> --label <title> --origin imported
   --outcome verified --destination-id <the project's YouTube destination> --role <role> --format
   <format> [--idea <the release's>] --platform-id <id> --platform-url <its watch URL>`), which the step
@@ -270,29 +240,31 @@ is `not verified`, or a question to the owner.
   per destination and role). A role an item already out holds takes its next number (`short-9x16-2`;
   ADR-814); one an item not yet out holds (proposed, approved, acting, unknown) is a conflict
   (`role_conflicts`), never a number, since that item would go out as a second copy: the owner rejects
-  or cancels it in Publishing and a later run records the video. The destination is the project's one
-  YouTube destination (`list-destinations`), or of several the one the set already uses; without one
-  nothing is recorded and the answer names the problem (`destination_problem`: `DESTINATION_MISSING`,
-  `DESTINATION_AMBIGUOUS`).
+  or cancels it in Publishing and a later run records the post. The destination is the project's one
+  destination of the link's platform (`list-destinations`), or of several the one the set already uses;
+  without one nothing is recorded for that platform and the answer names the problem
+  (`destination_problem`: `DESTINATION_MISSING`, `DESTINATION_AMBIGUOUS`).
+  **Instagram and Facebook.** `record-publication` takes any destination of the project, and a run has
+  no read of a Meta post (Meta's reads are the worker's), so a link is checked by its form alone: one
+  post's address (`instagram.com/p|reel|tv/<code>`, `facebook.com/reel/<id>`, `…/videos/<id>`,
+  `…/posts/<id>`, `watch/?v=<id>`, `fb.watch/<code>`), not a profile's or a page's (refused). It is
+  recorded on its platform's destination with the Short's role (the recipe puts only its vertical cuts
+  there; the next number after the first), `--format short`, the post's code or id as `--platform-id`,
+  the address as `--platform-url`, and `--outcome outcome_unknown`: the verb's word for "the run cannot
+  tell", so the item waits for the owner in Publishing, and `exposure` reads it as uncertain, never as
+  not out, until he settles it. The code in an Instagram address is not the id the worker records for a
+  Reel it posts. Its AI label is the owner's, already on the post, and nothing re-labels it.
   **What his Done settles.** Once every link of his answer is in the set, each kind he did not link is
-  settled and never asked again: "never published", or, when the question named a `full`/`short` match
-  of its format, "declined" (that upload keeps the kind out, and is never recorded). An `ask` upload the
-  question showed is then not this release's, once every kind of its format is held or settled; an
-  upload it did not show (new since) still counts. A link not yet recorded settles nothing (`pending`:
+  settled ("never published") and never asked again. A link not yet recorded settles nothing (`pending`:
   `scan links` records it first); one no role or destination can take yet (`blocked`: a role an item not
-  yet out holds, no YouTube destination) waits for the owner to clear it in Publishing, and nothing more
-  is asked meanwhile; a refused one is named in the question a later run a person starts sends. The
-  question's record (`kinds`, `matched`, `shown`) is memory, which a run can write, as the scan's question
-  records always were: what it settles still needs his Done in the chat. The answer lives in the chat, which a run cannot write; the question is this recipe's `offer:`
-  record (`kinds`, `matched`, `shown`, `run`, and `links`: the Done's time and each link's check), which
-  says nothing of what went out: the publications do (youtube-records' rule 4). No publications fact
-  exists for "this role never went out", and none is invented.
-  **Facebook and Instagram.** A post there is a kind of its own once a verb can verify its link: Meta's
-  adapter (its posts' inventory and reads, sitis-hq/sitis#603) is not built, and no step holds a Meta
-  connection. Until then neither is asked for, and a pasted link is only reported (`meta_links`), never
-  recorded.
-  Public uploads within 60 days of the release that did not match are
-  kept (`nearby_unmatched`) for the owner's check before covers are offered on a release not out.
+  yet out holds, no destination of its platform) waits for the owner to clear it in Publishing, and
+  nothing more is asked meanwhile; a refused one is named in the question a later run a person starts
+  sends. The answer lives in the chat, which a run cannot write; the question is this recipe's `offer:`
+  record (`kinds`, `meta`, `run`, and `links`: the Done's time and each link's check), which says nothing
+  of what went out: the publications do (youtube-records' rule 4). No publications fact exists for "this
+  role never went out", and none is invented.
+  **Not read.** A new version of a song already out is not told apart: no record the tool reads names
+  the song a release re-releases.
 - **The distributor.** From every page of My Music and the release's own page. My Music states no count
   of releases; it shows five and a "Show all releases" button (`button#show-all-btn`) that reads "Show
   fewer releases" once every release is shown. A list is whole only when, on its last page, that button
@@ -324,8 +296,8 @@ is `not verified`, or a question to the owner.
   every later step it is Task 1's latest passed summary's `Title` row, and the instance's name and the
   release record's title must equal it (as words). When Task 1 has no `Title` row and the record has no
   other title, the instance's name is the title as a candidate (Task 1 names the instance after the song
-  once its title is known): it binds when the song is found under it (a row on My Music, a video on the
-  channel, or the other part read under it found the song); a scan that finds nothing under it asks the
+  once its title is known): it binds when the song is found under it (a row on My Music, an item of its
+  set in the queue, or the other part read under it found the song); a scan that finds nothing under it asks the
   owner (`TITLE_UNCONFIRMED`) and never reads "absent". A name that looks like the platform's (the
   recipe's name as a run of its words, a date, braces, "(2)", "copy", only generic words), or one whose
   recipe cannot be read (`find-spec-template`), is asked at once. When the titles differ, or the name is
@@ -333,8 +305,7 @@ is `not verified`, or a question to the owner.
   nothing is read until he has said (`TITLE_UNCONFIRMED`); a scheduled run asks nothing and stops.
 - **Questions.** A question is recorded only once its message was sent, and supersedes the older one of
   its subject then. Passing a superseded question's id is refused (`OFFER_SUPERSEDED`); a press on it
-  still counts for the items only it listed. Each distributor entry, and each video of the set gone from
-  the channel (`video-gone`), is answered by the newest question that listed it, read from the chat by
+  still counts for the items only it listed. Each distributor entry is answered by the newest question that listed it, read from the chat by
   every later scan, with or without `--answers`: an answer is remembered, so a later step, or a run its
   dependency started, never asks again. "None of these" answers every entry its question listed and only
   those: an entry the question did not show is never discarded by it, and a new one is asked in a
@@ -358,17 +329,15 @@ is `not verified`, or a question to the owner.
   `awaiting_answers`: the parts read in this run that wait for the owner, with their question, which it
   reads with `--answers` rather than ask again.
 - **Freshness.** Each act needs the parts it depends on read in the same run (`SCAN_STALE`): regenerating,
-  upscaling and uploading need both; story Shorts need YouTube; a submission needs the distributor. An
-  upload and the story Shorts need the channel read in this run even when the release is out already, and
+  upscaling and uploading need both; story Shorts need the queue's part; a submission needs the distributor. An
+  upload and the story Shorts need the queue read in this run even when the release is out already, and
   a submission the distributor even when a video is public: only the distributor says whether the song
   is on it. A submission's answer is the distributor's state (`submit`: `listed`, `ask` when the song is
-  absent there but out on the channel, or `submit`); an upload's is whether this release's full video is
-  public or scheduled (`upload`: `full-out` or `upload`), never `out` as a whole. What went out on
-  YouTube is the channel's reading and this release's set as the same scan read it; no `publish:` record
+  absent there but out elsewhere, or `submit`); an upload's is whether this release's full video is
+  public, scheduled or recorded (`upload`: `full-out` or `upload`), never `out` as a whole. What went out
+  is this release's set as `scan publications` read it; no `publish:` record and no read of the channel
   decides it. An item of the set the queue is acting on, or whose outcome is unknown, means the release
-  is never read as not out (`not verified` unless something else is out; `uncertain` names their roles);
-  a channel's part read before the scan read the publications is not verified.
-  The owner's "one of the listed videos is the song" makes the release out for every act.
+  is never read as not out (`not verified` unless something else is out; `uncertain` names their roles).
   Timestamps are compared as instants, whatever their form. The run's id and start are the platform's
   own lines in `current-task.md` (`Run id`, `Run started at`, UTC with Z; ADR-666). A briefing without them
   comes from an older worker: every command that needs the run refuses `RUN_START_MISSING`.
@@ -441,8 +410,9 @@ asset:<spec>:<role>:<n>   a candidate        asset:<spec>:<role>   the approved 
 progress:<spec>:covers    stage (concept | select-1x1 | 16x9 | 9x16 | preview | finalize | done), approved {role → key},
                           legacy_report [{role, filename, status, reason?, class?, measured?}]?
 publish-scan:<spec>       generation, claim {intent, chat_id, run_id, run_started_at},
-                          youtube {verified, as_of, channel_id, public[], scheduled[], private[], unknown[],
-                                   nearby_unmatched[], questions?}?,
+                          youtube {verified, as_of, source: publications, title_tokens, read_in,
+                                   publications [{id, role, state, out, video_id, format, title,
+                                                  destination_id, platform}], links?}?,
                           distrokid {state, as_of, title_tokens, rows_read, stated?, reason?, release_date?,
                                      albumuuid?, evidence_s3_key?, question?, …}?
 session-request:<KEY>     requested_at, domain   (one per account: the last sign-in request to the owner)

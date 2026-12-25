@@ -53,7 +53,8 @@ def legacy(r: Run, files: dict[str, tuple[int, int]], *, model: str | None = "na
 def scanned(r: Run, *, public: list | None = None, scheduled: list | None = None, dk: str = "absent",
             youtube: bool = True, as_of: str = FAR) -> None:
     yt = {"verified": True, "as_of": as_of, "public": public or [], "scheduled": scheduled or [], "private": [],
-          "publications": [], "title_tokens": ["night", "bus"]}  # read under the release's bound title
+          "publications": [], "title_tokens": ["night", "bus"],  # read under the release's bound title
+          "source": "publications"}
     r.put(SCAN_KEY, {"v": 1, "generation": 1, **({"youtube": yt} if youtube else {}),
                      "distrokid": {"state": dk, "as_of": as_of, "title_tokens": ["night", "bus"],
                                    **({"albumuuid": "A1A1A1A1", "release_date": "2026-02-27"}
@@ -283,7 +284,8 @@ class Exposure(LegacyCase):
         scanned(r, scheduled=[{"video_id": "aaaaaaaaaa2", "publish_at": "2027-01-15T15:00:00Z"}])
         code, out = r.cmr("offer", "--legacy-covers")
         self.assertEqual((code, out["code"]), (2, "RELEASE_OUT"))
-        self.assertIn("remove it on YouTube by hand first", out["error"])
+        self.assertIn("aaaaaaaaaa2 (YouTube)", out["error"])
+        self.assertIn("remove it on the platform by hand first", out["error"])
 
     def test_only_the_cover_step_sends_the_offer_and_a_schedule_sends_nothing(self):
         r = self.run_(title=VIDEO_STEP)
@@ -454,44 +456,6 @@ class Apply(LegacyCase):
         self.assertNotIn(f"asset:{SPEC}:cover-1x1-text", recs)  # re-made from the kept clean square by overlay
         self.assertEqual(recs[f"progress:{SPEC}:covers"]["stage"], "9x16")
         self.assertEqual(sorted(out["regenerate"]), ["cover-9x16", "cover-9x16-preview"])
-
-    def test_uploads_near_the_release_that_did_not_match_are_checked_with_the_owner_first(self):
-        # A story Short titled without the song's words never matches; "not out" must not rest on titles alone.
-        r = self.cover_run(UNDERSIZED)
-        rec = r.records()[SCAN_KEY]
-        rec["youtube"]["nearby_unmatched"] = [{"video_id": "eeeeeeeeee1", "title": "Midnight Drive",
-                                               "published_at": "2026-03-01T15:00:00Z", "duration_s": 40}]
-        r.put(SCAN_KEY, rec)
-        offer = self.offered(r)
-        self.assertIn("eeeeeeeeee1", offer["text"])
-        self.assertIn("nearby", offer["choices"][-1]["subject"])
-        r.replies(self.label(offer, "cover-1x1-clean", "keep"), self.label(offer, "cover-16x9", "upscale"),
-                  self.label(offer, "cover-9x16", "regenerate"))
-        r.cmr("await", "--offer", offer["offer"], "--per-subject", "--timeout", "1")
-        code, out = r.cmr("legacy-covers", "apply")
-        self.assertEqual((code, out["code"]), (2, "NEARBY_UNCHECKED"), out)
-        r.replies(self.label(offer, "cover-1x1-clean", "keep"), self.label(offer, "cover-16x9", "upscale"),
-                  self.label(offer, "cover-9x16", "regenerate"), self.label(offer, "nearby", "is-song"))
-        r.cmr("await", "--offer", offer["offer"], "--per-subject", "--timeout", "1")
-        code, out = r.cmr("legacy-covers", "apply")
-        self.assertEqual((code, out["code"]), (2, "RELEASE_OUT"), out)
-        # The owner's word is the one answer for every act, not for the covers only.
-        code, out = r.cmr("exposure")
-        self.assertEqual((code, out["out"]), (0, True), out)
-        self.assertEqual([v["video_id"] for v in out["owner_says_out"]], ["eeeeeeeeee1"])
-
-    def test_none_of_the_nearby_uploads_lets_the_answers_be_carried_out(self):
-        r = self.cover_run(UNDERSIZED)
-        rec = r.records()[SCAN_KEY]
-        rec["youtube"]["nearby_unmatched"] = [{"video_id": "eeeeeeeeee1", "title": "Midnight Drive",
-                                               "published_at": "2026-03-01T15:00:00Z", "duration_s": 40}]
-        r.put(SCAN_KEY, rec)
-        offer = self.offered(r)
-        r.replies(self.label(offer, "cover-1x1-clean", "keep"), self.label(offer, "cover-16x9", "regenerate"),
-                  self.label(offer, "nearby", "none-of-these"))
-        self.assertEqual(r.cmr("await", "--offer", offer["offer"], "--per-subject", "--timeout", "1")[1]["open"], [])
-        code, out = r.cmr("legacy-covers", "apply")
-        self.assertEqual(code, 0, out)
 
     def test_an_upscale_that_cannot_pass_is_not_approved(self):
         r = self.run_(title=COVER_STEP, FAKE_ENGINE_BROKEN="1")
