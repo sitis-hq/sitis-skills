@@ -212,7 +212,9 @@ is `not verified`, or a question to the owner.
   title it was read under (`title_tokens`) and `source: publications`; a YouTube part an older scan wrote
   from the channel is no read of the queue (not verified, and missing for every step that reads it). A
   new release's part is verified by the queue's answer once the distributor was read in the same run
-  (the step reads it first): before that, "new" is not known, since the distributor may list the song.
+  (the step reads it first) and, unless the queue holds its full video, the owner said whether it is a
+  new version of a song already out: before
+  that, "new" is not known, since the distributor may list the song.
   `--profile-template-id`, which the recipe passes, is not needed by this read.
 - **The owner's links.** A release is old when the distributor lists it (any state) or dates it on a day
   past, the release record keeps a listing or is committed with its date passed, or its set holds a post
@@ -223,10 +225,13 @@ is `not verified`, or a question to the owner.
   button) for the links of every kind its set holds nothing of on YouTube: the full video (`full-16x9`),
   the preview (`preview-9x16`), the Short (`short-9x16`), the story Shorts (`story-a`, `story-b`); a kind
   is held by a live item of its roles on a YouTube destination, numbered ones included, or any such item
-  with texts (a Reel on Instagram or Facebook holds no YouTube kind). When the project has an Instagram
-  or Facebook destination, the same question asks for the link of every post of the song there. It names
-  the links refused last time, and no upload of the channel. The part stays not verified until every
-  kind is held or settled by his Done; a scheduled run asks nothing and leaves it so. His answer is his
+  with texts (a Reel on Instagram or Facebook holds no YouTube kind). For each Instagram or Facebook
+  destination of the project whose platform the set holds no post on (one out there, or recorded from his
+  link: a Reel the queue only proposed, or one rejected or cancelled, holds nothing), the same question
+  asks for the link of every post of the song there, and it is sent for them alone when every YouTube
+  kind is held: a post there is no YouTube kind. It names the links refused last time, and no upload of
+  the channel. The part stays not verified until every kind and every such platform is held or settled
+  by his Done; a scheduled run asks nothing and leaves it so. His answer is his
   messages after the question up to his Done press, read from the chat by `scan links`: nothing is read
   before Done or after it, so a link he posts later in the step's chat is no answer. Each YouTube link is
   read with youtube-data's `videos --with-files` and recorded only when it is on the project's channel,
@@ -248,24 +253,30 @@ is `not verified`, or a question to the owner.
   (`destination_problem`: `DESTINATION_MISSING`, `DESTINATION_AMBIGUOUS`).
   **Instagram and Facebook.** `record-publication` takes any destination of the project, but a run has
   no read of a Meta post (Meta's reads are the worker's), and a post is recorded only under the id
-  publishing names it by. A Facebook Reel's address holds that id (`facebook.com/reel/<number>`;
+  publishing names it by. Each Meta post is checked under the key its link names (a Reel's number, an
+  Instagram post's shortcode), and an answer waits for each such link only until `scan links` has checked
+  it once. A Facebook Reel's address holds that id (`facebook.com/reel/<number>`;
   `list-publication-stats` names a Facebook Reel by its video id), so it is recorded on the project's
   Facebook destination with the Short's role (its address says it is a Reel: the recipe's vertical cut;
   the next number after the first), `--format short`, the number as `--platform-id`,
   `https://www.facebook.com/reel/<number>/` as `--platform-url`, and `--outcome outcome_unknown`, the
   verb's word for "the run cannot tell": the item waits for the owner to confirm it in Publishing, and
-  `exposure` reads it as uncertain, never as not out, until he does. Every other Meta link is reported
-  in `meta_links` with why, for the step's summary, and recorded nowhere: an Instagram address holds the
-  post's shortcode, while the worker records the Graph media id, which no command of a run reads; a
-  Facebook share link or `fb.watch` holds a redirect token, and a `/videos/` or `/posts/` address does
-  not say the post is a Reel; a profile's or a page's address names no post. A Meta link never keeps a
-  YouTube kind unsettled: a Reel's link waits only until `scan links` has checked it once, whatever came
-  of it (recorded, no Facebook destination, a conflict). An item recorded from his link, its outcome
-  confirmed or not, holds its role, so a second Reel takes the next number, never a conflict. The Meta
-  posts are asked for in the links question, which is sent only while a YouTube kind is due. Their AI
-  label is the owner's, already on the post, and nothing re-labels it.
-  **What his Done settles.** Once every YouTube link of his answer is in the set, each kind he did not link is
-  settled ("never published") and never asked again. A link not yet recorded settles nothing (`pending`:
+  `exposure` reads it as uncertain, never as not out, until he does. An Instagram address holds the
+  post's shortcode, while the worker records the Graph media id: when the run's `ai-integration` has
+  `resolve-post-link` (told by its own usage line in `resolve-post-link --help`, since the CLI answers
+  `--help` after a command it does not know with its own help and exit 0), the link is resolved with
+  `resolve-post-link --url <his link>`, read as `{platform, postId, url}`, and recorded on the project's
+  Instagram destination the same way, under the resolved id and address; without the command, or when it
+  resolves nothing, the link is reported. Every Meta link not recorded is reported in `meta_links` with
+  why, for the step's summary, and recorded nowhere: a Facebook share link or `fb.watch` holds a redirect
+  token, and a `/videos/` or `/posts/` address does not say the post is a Reel; a profile's or a page's
+  address names no post. A Meta link never keeps a kind unsettled, whatever came of it (recorded, no
+  destination, a conflict, nothing resolved). An item recorded from his link, its outcome confirmed or
+  not, holds its role, so a second Reel takes the next number, never a conflict. Their AI label is the
+  owner's, already on the post, and nothing re-labels it.
+  **What his Done settles.** Once every YouTube link of his answer is in the set and each Meta link was
+  checked, each kind and each Meta platform it asked of that he did not link is settled ("never
+  published") and never asked again. A link not yet recorded settles nothing (`pending`:
   `scan links` records it first); one no role or destination can take yet (`blocked`: a role an item not
   yet out holds, no YouTube destination) waits for the owner to clear it in Publishing, and
   nothing more is asked meanwhile; a refused one is named in the question a later run a person starts
@@ -273,8 +284,17 @@ is `not verified`, or a question to the owner.
   record (`kinds`, `meta`, `run`, and `links`: the Done's time and each link's check), which says nothing
   of what went out: the publications do (youtube-records' rule 4). No publications fact exists for "this
   role never went out", and none is invented.
-  **Not read.** A new version of a song already out is not told apart: no record the tool reads names
-  the song a release re-releases.
+  **A new version of a song already out.** No record the tool reads names the song a release
+  re-releases, so the owner says it: the step asks him at its start whether this release is a new version
+  of a song already out, and which, and passes his word to `scan publications` (`--reissue-of <the old
+  song, as he named it>` or `--not-a-reissue`), which keeps it on the scan record (`reissue: {of, said_at}`)
+  for every later scan. A new version is asked about as an old release is, its own full video in the queue
+  notwithstanding, and the question names the old song, whose posts count: what he links is recorded in
+  this release's set, a full video told by its frame alone (the old song's length is not this one's). A
+  video another set holds (the old song's own release, when the queue has it) is refused as any such link
+  is, and asked again until he leaves it out. A release nothing else makes old, and whose full video the
+  queue does not hold, is not verified until he said either, in a run a person started; a scheduled run,
+  which cannot ask him, reads it as the queue holds it. Only `scan publications` takes his word.
 - **The distributor.** From every page of My Music and the release's own page. My Music states no count
   of releases; it shows five and a "Show all releases" button (`button#show-all-btn`) that reads "Show
   fewer releases" once every release is shown. A list is whole only when, on its last page, that button
@@ -423,6 +443,7 @@ publish-scan:<spec>       generation, claim {intent, chat_id, run_id, run_starte
                           youtube {verified, as_of, source: publications, title_tokens, read_in,
                                    publications [{id, role, state, out, video_id, format, title,
                                                   destination_id, platform}], links?}?,
+                          reissue {of (the old song, as the owner named it) | null, said_at}?,
                           distrokid {state, as_of, title_tokens, rows_read, stated?, reason?, release_date?,
                                      albumuuid?, evidence_s3_key?, question?, …}?
 session-request:<KEY>     requested_at, domain   (one per account: the last sign-in request to the owner)

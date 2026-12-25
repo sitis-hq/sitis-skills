@@ -193,6 +193,26 @@ elif cmd == "list-destinations":
     log("destinations-calls.jsonl", args)
     ok({"destinations": load("destinations.json", [
         {"id": "d0d0d0d0-0000-4000-8000-00000000000a", "platform": "youtube", "label": "Channel", "paused": True}])})
+elif cmd == "resolve-post-link":
+    # The verb that resolves a Meta post's link to the id the worker records it by, which the real CLI does
+    # not have yet: a test gives it `post-resolver.json` (link -> answer). Without one it answers `--help`
+    # as commander does for a command it does not know, with the CLI's own help and exit 0.
+    links = load("post-resolver.json", None)
+    if "--help" in args:
+        log("resolver-help.jsonl", args)
+        if links is None:
+            print("Usage: ai-integration [options] [command]\n\nCommands:\n  list-publications [options]\n"
+                  "  record-publication [options]")
+        else:
+            print("Usage: ai-integration resolve-post-link [options]\n\nOptions:\n  --url <url>")
+        sys.exit(0)
+    if links is None:
+        refuse("Unsupported", "unknown command 'resolve-post-link'")
+    log("resolver-calls.jsonl", args)
+    answer = links.get(opt("--url"))
+    if answer is None:
+        refuse("NotFoundError", "no post of a connected account at that link")
+    ok(answer)
 elif cmd in ("ensure-session", "request-browser-login"):
     log("sessions.jsonl", args)
     if load("session-refused.json", False) and cmd == "ensure-session":

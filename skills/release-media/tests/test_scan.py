@@ -330,7 +330,7 @@ class Queue(ScanCase):
             with self.subTest(step=step):
                 r = self.begun(title=step)
                 self.distrokid_absent(r)
-                code, out = r.scan_publications()
+                code, out = r.scan_publications(None, "--not-a-reissue")
                 self.assertEqual(code, 0, out)
                 part = r.records()[SCAN_KEY]["youtube"]
                 self.assertEqual((part["verified"], part["publications"], part["title_tokens"]),
@@ -414,7 +414,7 @@ class Queue(ScanCase):
                 r = self.begun()
                 r.save("destinations.json", META_DESTINATIONS)
                 self.distrokid_absent(r)
-                code, out = r.scan_publications(items)
+                code, out = r.scan_publications(items, "--not-a-reissue")
                 self.assertEqual(code, 0, out)
                 code, out = r.cmr("exposure", "--fresh-for", "upload")
                 self.assertEqual((code, out["out"], out["upload"]), (0, out_, upload), out)

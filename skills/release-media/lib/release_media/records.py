@@ -115,6 +115,10 @@ def problems(kind: str, rec: dict[str, Any]) -> list[str]:
         if yt is not None and (not isinstance(yt, dict) or not isinstance(yt.get("verified"), bool)
                                or not yt.get("as_of")):
             out.append("youtube is not {verified, as_of, …}")
+        re_of = rec.get("reissue")
+        if re_of is not None and (not isinstance(re_of, dict) or not (re_of.get("of") is None or (
+                isinstance(re_of.get("of"), str) and re_of["of"].strip())) or not re_of.get("said_at")):
+            out.append("reissue is not {of: <the old song> | null, said_at}")
         dk = rec.get("distrokid")
         if dk is not None and (not isinstance(dk, dict) or dk.get("state") not in DISTRIBUTOR or not dk.get("as_of")):
             out.append(f"distrokid is not {{state, as_of, …}} with a state of {', '.join(DISTRIBUTOR)}")
