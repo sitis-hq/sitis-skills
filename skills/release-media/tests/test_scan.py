@@ -433,6 +433,7 @@ class Queue(ScanCase):
     def test_a_scheduled_run_reads_the_queue_and_asks_nothing(self):
         r = self.scan_run(who="schedule")
         self.assertEqual(r.cmr("scan", "begin")[0], 0)
+        self.distrokid_absent(r)
         code, out = r.scan_publications([pub("aaaaaaaaaa1")])
         self.assertEqual((code, out["links"], r.messages()), (0, None, []), out)
         self.assertTrue(r.records()[SCAN_KEY]["youtube"]["verified"])

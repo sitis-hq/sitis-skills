@@ -211,7 +211,9 @@ is `not verified`, or a question to the owner.
   out as the platform holds it. The part keeps the set as read (`publications`) for `exposure`, the
   title it was read under (`title_tokens`) and `source: publications`; a YouTube part an older scan wrote
   from the channel is no read of the queue (not verified, and missing for every step that reads it). A
-  new release's part is verified by the queue's answer alone.
+  new release's part is verified by the queue's answer once the distributor was read in the same run
+  (the step reads it first): before that, "new" is not known, since the distributor may list the song.
+  `--profile-template-id`, which the recipe passes, is not needed by this read.
 - **The owner's links.** A release is old when the distributor lists it (any state) or dates it on a day
   past, the release record keeps a listing or is committed with its date passed, or its set holds a post
   recorded from his link (an item with a platform id and no texts); it is new, and nothing of it is asked,
@@ -244,20 +246,28 @@ is `not verified`, or a question to the owner.
   destination of the link's platform (`list-destinations`), or of several the one the set already uses;
   without one nothing is recorded for that platform and the answer names the problem
   (`destination_problem`: `DESTINATION_MISSING`, `DESTINATION_AMBIGUOUS`).
-  **Instagram and Facebook.** `record-publication` takes any destination of the project, and a run has
-  no read of a Meta post (Meta's reads are the worker's), so a link is checked by its form alone: one
-  post's address (`instagram.com/p|reel|tv/<code>`, `facebook.com/reel/<id>`, `…/videos/<id>`,
-  `…/posts/<id>`, `watch/?v=<id>`, `fb.watch/<code>`), not a profile's or a page's (refused). It is
-  recorded on its platform's destination with the Short's role (the recipe puts only its vertical cuts
-  there; the next number after the first), `--format short`, the post's code or id as `--platform-id`,
-  the address as `--platform-url`, and `--outcome outcome_unknown`: the verb's word for "the run cannot
-  tell", so the item waits for the owner in Publishing, and `exposure` reads it as uncertain, never as
-  not out, until he settles it. The code in an Instagram address is not the id the worker records for a
-  Reel it posts. Its AI label is the owner's, already on the post, and nothing re-labels it.
-  **What his Done settles.** Once every link of his answer is in the set, each kind he did not link is
+  **Instagram and Facebook.** `record-publication` takes any destination of the project, but a run has
+  no read of a Meta post (Meta's reads are the worker's), and a post is recorded only under the id
+  publishing names it by. A Facebook Reel's address holds that id (`facebook.com/reel/<number>`;
+  `list-publication-stats` names a Facebook Reel by its video id), so it is recorded on the project's
+  Facebook destination with the Short's role (its address says it is a Reel: the recipe's vertical cut;
+  the next number after the first), `--format short`, the number as `--platform-id`,
+  `https://www.facebook.com/reel/<number>/` as `--platform-url`, and `--outcome outcome_unknown`, the
+  verb's word for "the run cannot tell": the item waits for the owner to confirm it in Publishing, and
+  `exposure` reads it as uncertain, never as not out, until he does. Every other Meta link is reported
+  in `meta_links` with why, for the step's summary, and recorded nowhere: an Instagram address holds the
+  post's shortcode, while the worker records the Graph media id, which no command of a run reads; a
+  Facebook share link or `fb.watch` holds a redirect token, and a `/videos/` or `/posts/` address does
+  not say the post is a Reel; a profile's or a page's address names no post. A Meta link never keeps a
+  YouTube kind unsettled: a Reel's link waits only until `scan links` has checked it once, whatever came
+  of it (recorded, no Facebook destination, a conflict). An item recorded from his link, its outcome
+  confirmed or not, holds its role, so a second Reel takes the next number, never a conflict. The Meta
+  posts are asked for in the links question, which is sent only while a YouTube kind is due. Their AI
+  label is the owner's, already on the post, and nothing re-labels it.
+  **What his Done settles.** Once every YouTube link of his answer is in the set, each kind he did not link is
   settled ("never published") and never asked again. A link not yet recorded settles nothing (`pending`:
   `scan links` records it first); one no role or destination can take yet (`blocked`: a role an item not
-  yet out holds, no destination of its platform) waits for the owner to clear it in Publishing, and
+  yet out holds, no YouTube destination) waits for the owner to clear it in Publishing, and
   nothing more is asked meanwhile; a refused one is named in the question a later run a person starts
   sends. The answer lives in the chat, which a run cannot write; the question is this recipe's `offer:`
   record (`kinds`, `meta`, `run`, and `links`: the Done's time and each link's check), which says nothing

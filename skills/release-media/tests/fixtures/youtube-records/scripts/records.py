@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
-"""Stand-in youtube-records `records.py`: `match-uploads` and `publications`, over the files it is given.
+"""Stand-in youtube-records `records.py`: `publications`, over the `list-publications` answer it is given.
 
-`match-uploads` answers what `match.json` in the stand-ins' state says, as the real matcher would over the
-uploads, records and publications files it is handed, and logs its arguments and the records file's content
-so a test can see what the scan gave it. Like the real one it refuses without `--publications-file`, and a
-publication owns the video its platform id names: this release's set makes the candidate its own
-(`publication`), another set's moves it to `excluded`. `publications` reads a `list-publications` answer
-into facts with the real reader's fields; where an item is (`out`) follows the contract's reading for the
-states the tests use.
+It reads the answer into facts with the real reader's fields; where an item is (`out`) follows the
+contract's reading for the states the tests use, and each call is logged so a test can see it was read.
 """
-import hashlib
 import json
 import os
 import re
@@ -81,34 +75,4 @@ if command == "publications":
     print(json.dumps({"ok": True, "facts": facts(opt("--file"))}))
     sys.exit(0)
 
-if not opt("--publications-file"):
-    refuse("--publications-file is required: save `ai-integration list-publications` (no filter) and pass it")
-pubs = facts(opt("--publications-file"))
-records = json.loads(Path(opt("--records-file")).read_text())
-with open(state / "match-calls.jsonl", "a") as fh:
-    fh.write(json.dumps({"argv": args, "records": [r["key"] for r in records],
-                         "publications": [f["set_key"] for f in pubs]}) + "\n")
-match = json.loads((state / "match.json").read_text()) if (state / "match.json").exists() else {}
-release = opt("--release")
-candidates, excluded = [], list(match.get("excluded", []))
-for c in match.get("candidates", []):
-    held = [f for f in pubs if f["video_id"] == c["video_id"]]
-    mine = next((f for f in held if f["set_kind"] == "release" and f["spec"] == release), None)
-    other = next((f for f in held if not (f["set_kind"] == "release" and f["spec"] == release)), None)
-    if other is not None and mine is None:
-        excluded.append({"video_id": c["video_id"], "title": c.get("title"),
-                         "owned_by": f"publication:{other['set_key']}:{other['role']}"})
-        continue
-    if mine is not None:
-        c = {**c, "publication": {k: mine[k] for k in ("id", "set_key", "role", "state", "out")}}
-        if other is not None:  # held here and elsewhere: the real matcher asks it, naming the other holder
-            c = {**c, "class": "ask", "also_recorded_by": [f"publication:{other['set_key']}:{other['role']}"]}
-        if mine.get("format") == "long":
-            c["format"], c["format_from"] = "long", "publication"
-    candidates.append(c)
-sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()  # noqa: E731
-print(json.dumps({"ok": True, "title": opt("--title"), "audio_seconds": float(opt("--audio-seconds")),
-                  "release": release, "candidates": candidates, "excluded": excluded,
-                  "uploads_sha256": sha(opt("--uploads-file")),
-                  "publications_sha256": sha(opt("--publications-file")), "publications_count": len(pubs),
-                  "records_sha256": sha(opt("--records-file")), "records_count": len(records)}))
+refuse(f"a command this stand-in does not answer: {command}")

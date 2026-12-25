@@ -160,6 +160,11 @@ class Links(ScanCase):
 
     def test_a_release_held_for_a_date_to_come_with_nothing_in_the_queue_is_new_and_verified(self):
         r = self.begun()
+        # Before the distributor is read in this run, "new" is not known: it may list the song since.
+        code, out = self.scan(r)
+        self.assertEqual((code, out["links"], r.messages(), self.part(r)["verified"]), (0, None, [], False), out)
+        self.assertIn("scan distrokid", out["next"])
+        self.assertEqual(r.cmr("scan", "distrokid", *self.distrokid_absent(r))[0], 0)
         code, out = self.scan(r)
         self.assertEqual((code, out["links"], r.messages()), (0, None, []), out)
         self.assertIs(self.part(r)["verified"], True)
@@ -406,69 +411,98 @@ class Links(ScanCase):
 
     # --- Instagram and Facebook ------------------------------------------------------------------------
 
-    def test_an_instagram_and_a_facebook_link_are_recorded_as_imported_on_their_destinations(self):
+    def test_a_facebook_reel_is_recorded_on_its_destination_and_an_instagram_post_only_reported(self):
         r = self.old()
         r.save("destinations.json", META_DESTINATIONS)
         code, out = self.scan(r)
         self.answer(r, out, "https://www.instagram.com/reel/Cx1AbC_d-9/?igsh=abc and "
-                            "https://www.facebook.com/NightBusPage/videos/1234567890/")
+                            "https://www.facebook.com/reel/1234567890?s=x")
         code, got = self.links(r, out["links"]["offer"])
         self.assertEqual(code, 0, got)
-        by_id = {flags(a)["--platform-id"]: flags(a) for a in got["publication_records"]}
-        self.assertEqual(sorted(by_id), ["1234567890", "Cx1AbC_d-9"])
-        ig, fb = by_id["Cx1AbC_d-9"], by_id["1234567890"]
-        self.assertEqual((ig["--origin"], ig["--destination-id"], ig["--role"], ig["--format"], ig["--set-key"]),
-                         ("imported", INSTAGRAM_DESTINATION, "short-9x16", "short", f"release:{SPEC}"))
-        self.assertEqual(ig["--platform-url"], "https://www.instagram.com/reel/Cx1AbC_d-9/")
-        self.assertEqual((fb["--destination-id"], fb["--role"]), (FACEBOOK_DESTINATION, "short-9x16"))
+        [argv] = got["publication_records"]
+        fb = flags(argv)
+        self.assertEqual((fb["--origin"], fb["--destination-id"], fb["--role"], fb["--format"], fb["--set-key"],
+                          fb["--platform-id"], fb["--platform-url"]),
+                         ("imported", FACEBOOK_DESTINATION, "short-9x16", "short", f"release:{SPEC}", "1234567890",
+                          "https://www.facebook.com/reel/1234567890/"))
         # No read of the run can verify a Meta post: it is the owner's word, his to confirm in Publishing.
-        self.assertEqual({ig["--outcome"], fb["--outcome"]}, {"outcome_unknown"})
-        self.assertEqual([(m["platform"], m["recorded"]) for m in got["meta_links"]],
-                         [("instagram", True), ("facebook_page", True)])
-        self.assertEqual(self.question(r)["links"]["checked"], {"Cx1AbC_d-9": "recorded", "1234567890": "recorded"})
-        # Recorded: the answer settles, the release is out by them, and nothing is asked again.
-        published = [pub("Cx1AbC_d-9", "short-9x16", state="needs_owner", visibility=None,
-                         needs_owner="outcome_unknown", destination=INSTAGRAM_DESTINATION),
-                     pub("1234567890", "short-9x16", state="needs_owner", visibility=None,
+        self.assertEqual(fb["--outcome"], "outcome_unknown")
+        ig, fbl = got["meta_links"]
+        self.assertEqual((ig["platform"], ig["recorded"], fbl["platform"], fbl["recorded"]),
+                         ("instagram", False, "facebook_page", True))
+        self.assertIn("Graph media id", ig["why"])
+        self.assertEqual(self.question(r)["links"]["checked"], {"1234567890": "recorded"})
+        # Recorded: the answer settles every kind, and nothing is asked again; the Instagram link never
+        # kept anything open.
+        published = [pub("1234567890", "short-9x16", state="needs_owner", visibility=None,
                          needs_owner="outcome_unknown", destination=FACEBOOK_DESTINATION)]
         code, again = self.scan(r, published)
         self.assertEqual((code, again["links"]), (0, None), again)
         self.assertIs(self.part(r)["verified"], True)
         self.another_run(r)
         self.assertEqual((self.scan(r, published)[1]["links"], len(r.messages())), (None, 1))
+        # Until he confirms it, the Reel is neither out nor not out.
+        self.assertEqual(r.cmr("scan", "distrokid", *self.distrokid_absent(r))[0], 0)
+        exp = r.cmr("exposure")[1]
+        self.assertEqual((exp["out"], [u["role"] for u in exp["uncertain"]]), ("not verified", ["short-9x16"]))
 
-    def test_a_second_reel_on_one_account_takes_the_next_number(self):
+    def test_a_reel_he_answered_waits_for_scan_links_once_and_never_after(self):
         r = self.old()
         r.save("destinations.json", META_DESTINATIONS)
-        self.published = [pub("Cold1", "short-9x16", state="verified", visibility=None,
-                              destination=INSTAGRAM_DESTINATION)]
+        code, out = self.scan(r)
+        self.answer(r, out, "https://www.facebook.com/reel/555")
+        code, again = self.scan(r)
+        self.assertEqual((code, again["links"]["state"]), (0, "pending"), again)
+        r.save("destinations.json", META_DESTINATIONS[:1])  # the Page was removed meanwhile
+        code, got = self.links(r, out["links"]["offer"])
+        self.assertEqual((got["publication_records"], got["destination_problem"]["code"]), ([], "DESTINATION_MISSING"))
+        self.assertIn("Facebook", got["destination_problem"]["error"])
+        # The Reel could not be recorded, which keeps no YouTube kind open: they were never published.
+        code, again = self.scan(r)
+        self.assertEqual((code, again["links"]), (0, None), again)
+        self.assertIs(self.part(r)["verified"], True)
+
+    def test_a_meta_address_that_names_no_reel_is_reported_and_blocks_nothing(self):
+        r = self.old()
+        r.save("destinations.json", META_DESTINATIONS)
+        code, out = self.scan(r)
+        self.answer(r, out, "my page https://www.instagram.com/nightbus/ and https://www.facebook.com/NightBusPage "
+                            "and https://fb.watch/abC1/")
+        code, again = self.scan(r)
+        self.assertEqual((code, again["links"]), (0, None), again)
+        self.assertIs(self.part(r)["verified"], True)
+        code, got = self.links(r, out["links"]["offer"])
+        self.assertEqual((code, got["publication_records"]), (0, []), got)
+        self.assertEqual([("why" in m, m["recorded"]) for m in got["meta_links"]], [(True, False)] * 3)
+
+    def test_a_youtube_link_refused_beside_a_recorded_reel_still_keeps_its_kinds_open(self):
+        r = self.old()
+        r.save("destinations.json", META_DESTINATIONS)
+        code, out = self.scan(r)
+        self.answer(r, out, "https://youtu.be/cccccccccc3 https://www.facebook.com/reel/777")
+        code, got = self.links(r, out["links"]["offer"], [row("cccccccccc3", channel="UC" + "z" * 22)])
+        self.assertEqual(len(got["publication_records"]), 1)
+        published = [pub("777", "short-9x16", state="needs_owner", visibility=None, needs_owner="outcome_unknown",
+                         destination=FACEBOOK_DESTINATION)]
+        self.scan(r, published)
+        self.assertIs(self.part(r)["verified"], False)
+        self.another_run(r)
+        code, again = self.scan(r, published)
+        self.assertEqual((code, again["links"]["state"]), (0, "asked"), again)
+        self.assertIn("cccccccccc3: it is on another channel", r.messages()[-1]["text"])
+
+    def test_a_second_reel_takes_the_next_number_beside_the_one_he_linked_before(self):
+        # His earlier Reel waits for his confirmation (`outcome_unknown`): it holds its role, and is never
+        # a conflict he is told to reject or cancel.
+        r = self.old()
+        r.save("destinations.json", META_DESTINATIONS)
+        self.published = [pub("111", "short-9x16", state="needs_owner", visibility=None,
+                              needs_owner="outcome_unknown", destination=FACEBOOK_DESTINATION)]
         code, out = self.scan(r, self.published)
-        self.answer(r, out, "https://instagram.com/p/Cnew2/ https://www.instagram.com/reels/Cnew3/")
+        self.answer(r, out, "https://www.facebook.com/reel/222 https://m.facebook.com/reels/333/")
         code, got = self.links(r, out["links"]["offer"])
         roles = {flags(a)["--platform-id"]: flags(a)["--role"] for a in got["publication_records"]}
-        self.assertEqual(roles, {"Cnew2": "short-9x16-2", "Cnew3": "short-9x16-3"})
-
-    def test_a_meta_link_without_its_destination_is_recorded_nowhere_and_waits_for_the_owner(self):
-        r = self.old()
-        code, out = self.scan(r)
-        self.answer(r, out, "https://www.instagram.com/reel/Cx1/")
-        code, got = self.links(r, out["links"]["offer"])
-        self.assertEqual((code, got["publication_records"]), (0, []), got)
-        self.assertEqual(got["destination_problem"]["code"], "DESTINATION_MISSING")
-        self.assertIn("Instagram", got["destination_problem"]["error"])
-        self.assertEqual(self.question(r)["links"]["checked"], {"Cx1": "destination"})
-        code, again = self.scan(r)
-        self.assertEqual((code, again["links"]["state"]), (0, "blocked"), again)
-
-    def test_a_meta_address_that_names_no_post_is_refused(self):
-        r = self.old()
-        r.save("destinations.json", META_DESTINATIONS)
-        code, out = self.scan(r)
-        self.answer(r, out, "my page https://www.instagram.com/nightbus/ and https://www.facebook.com/NightBusPage")
-        code, got = self.links(r, out["links"]["offer"])
-        self.assertEqual((code, got["publication_records"]), (0, []), got)
-        self.assertEqual(len(got["refused"]), 2)
-        self.assertTrue(all("one post" in x["why"] for x in got["refused"]), got["refused"])
+        self.assertEqual((roles, got["role_conflicts"]), ({"222": "short-9x16-2", "333": "short-9x16-3"}, []))
 
 
 class Shapes(unittest.TestCase):
@@ -501,23 +535,22 @@ class Shapes(unittest.TestCase):
 
     def test_meta_post_forms(self):
         import cmr
-        forms = {
-            "https://www.instagram.com/reel/Cx1AbC_d-9/?igsh=abc": ("instagram", "Cx1AbC_d-9",
-                                                                  "https://www.instagram.com/reel/Cx1AbC_d-9/"),
-            "instagram.com/p/Cnew2": ("instagram", "Cnew2", "https://www.instagram.com/p/Cnew2/"),
-            "https://www.instagram.com/nightbus/reel/Cx9/": ("instagram", "Cx9", "https://www.instagram.com/reel/Cx9/"),
-            "https://www.facebook.com/NightBusPage/videos/1234567890/": (
-                "facebook_page", "1234567890", "https://www.facebook.com/NightBusPage/videos/1234567890/"),
-            "https://m.facebook.com/reel/998877": ("facebook_page", "998877", "https://www.facebook.com/reel/998877/"),
-            "https://www.facebook.com/watch/?v=5566": ("facebook_page", "5566", "https://www.facebook.com/watch/?v=5566"),
-            "https://fb.watch/abC1/": ("facebook_page", "abC1", "https://fb.watch/abC1/"),
-        }
-        for url, want in forms.items():
-            with self.subTest(url):
-                self.assertEqual(cmr.meta_post(url), want)
+        reel = cmr.meta_post("https://m.facebook.com/reel/998877?s=1")
+        self.assertEqual((reel["platform"], reel["id"], reel["url"], reel["record"]),
+                         ("facebook_page", "998877", "https://www.facebook.com/reel/998877/", True))
+        for url in ("https://www.instagram.com/reel/Cx1AbC_d-9/", "instagram.com/p/Cnew2",
+                    "https://www.instagram.com/nightbus/reel/Cx9/"):
+            got = cmr.meta_post(url)
+            self.assertEqual((got["platform"], got["record"]), ("instagram", False), url)
+        for url in ("https://www.facebook.com/NightBusPage/videos/1234567890/", "https://www.facebook.com/watch/?v=5566",
+                    "https://fb.watch/abC1/", "https://www.facebook.com/share/v/19xYz/",
+                    "https://www.facebook.com/NightBusPage/posts/pfbid02abc"):
+            got = cmr.meta_post(url)
+            self.assertEqual((got["platform"], got["record"]), ("facebook_page", False), url)
         for url in ("https://www.instagram.com/nightbus/", "https://www.facebook.com/NightBusPage",
                     "https://www.facebook.com/profile.php?id=1"):
-            self.assertIsNone(cmr.meta_post(url), url)
+            got = cmr.meta_post(url)
+            self.assertEqual((got["platform"], got["record"]), (None, False), url)
 
 
 if __name__ == "__main__":

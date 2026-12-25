@@ -1,7 +1,9 @@
 """Is a release out? One answer for every step, from the publications and the distributor's read (CONTRACT.md).
 
-Out is any post public or scheduled, on YouTube, Instagram or Facebook, one the owner's link recorded, or
-any listing on the distributor, whatever its state.
+Out is any post public or scheduled, on YouTube, Instagram or Facebook, one on the platform whose
+visibility was never recorded (a YouTube video recorded from the owner's link), or any listing on the
+distributor, whatever its state. A post recorded as the owner's word for him to confirm (`outcome_unknown`,
+a Facebook Reel he linked) is uncertain until he does: never not out.
 Not out needs both platforms read and showing nothing; anything less is "not verified", which refuses
 an act rather than permitting it. A missing record proves nothing: records began after the first
 releases, and a run can fail after its external act.

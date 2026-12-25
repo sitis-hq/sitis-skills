@@ -1801,7 +1801,9 @@ def record_roles(to_record: list[dict[str, Any]], own_set: list[dict[str, Any]]
     number: recording beside it would leave that item to go out as a second copy of the post. The owner
     settles it in Publishing (reject or cancel the item), and a later run records the post."""
     holders = {str(f.get("role")): f for f in own_set if f.get("state") not in ("rejected", "cancelled")}
-    out_roles = {r for r, f in holders.items() if f.get("out") in ON_PLATFORM}
+    # An item recorded from the owner's link (a platform id, no texts) holds its role out, its outcome
+    # unknown or not: it is a post he linked, never one to reject or cancel.
+    out_roles = {r for r, f in holders.items() if f.get("out") in ON_PLATFORM or imported(f)}
     found, conflicts = [], []
     for c in to_record:
         if c.get("format") == "long":
@@ -1827,6 +1829,11 @@ def record_roles(to_record: list[dict[str, Any]], own_set: list[dict[str, Any]]
         out_roles.add(role)
         found.append((c, role))
     return found, conflicts
+
+
+def imported(f: dict[str, Any]) -> bool:
+    """An item recorded from the owner's link: a platform id, and no texts (`record-publication` gives none)."""
+    return bool(f.get("video_id")) and not f.get("title") and f.get("state") not in ("rejected", "cancelled")
 
 
 def publication_argv(c: dict[str, Any], role: str, spec: str, label: str, destination: str,
@@ -1941,20 +1948,20 @@ LINKS_DONE = "Done: what I did not link was never published"
 YOUTUBE_LINK = re.compile(r"(?:https?://)?(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?(?:[^\s#]*?&)?v=|shorts/"
                           r"|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", re.I)
 META_LINK = re.compile(r"(?:https?://)?(?:[a-z0-9-]+\.)?(facebook\.com|fb\.watch|instagram\.com)/\S+", re.I)
-# One post's address on each Meta platform, as its share button and its address bar give it: its id, and
-# the address it is recorded under. A profile's or a page's address names no post.
-META_POSTS: tuple[tuple[str, re.Pattern[str], str], ...] = (
-    ("instagram", re.compile(r"instagram\.com/(?:[A-Za-z0-9_.]+/)?(p|reels?|tv)/([A-Za-z0-9_-]+)", re.I),
-     "https://www.instagram.com/{kind}/{id}/"),
-    ("facebook_page", re.compile(r"facebook\.com/(?:share/[rv]/|reels?/)([A-Za-z0-9]+)", re.I),
-     "https://www.facebook.com/reel/{id}/"),
-    ("facebook_page", re.compile(r"facebook\.com/([A-Za-z0-9_.-]+)/(videos|posts)/(?:[^/\s]+/)?([0-9]+)", re.I),
-     "https://www.facebook.com/{page}/{kind}/{id}/"),
-    ("facebook_page", re.compile(r"facebook\.com/watch/?\?(?:[^\s#]*?&)?v=([0-9]+)", re.I),
-     "https://www.facebook.com/watch/?v={id}"),
-    ("facebook_page", re.compile(r"fb\.watch/([A-Za-z0-9_-]+)", re.I), "https://fb.watch/{id}/"),
-)
+# One post's address on each Meta platform. Publishing names a Facebook Reel by its video id, the number
+# in its own address (`list-publication-stats`: "platformId"), so that link is recorded. An Instagram post's
+# address holds its shortcode, while the worker records the Graph media id, which no read of a run gives;
+# a share link or fb.watch holds a redirect token, and a /videos/ or /posts/ address does not say whether
+# it is a Reel: each is reported for the owner and recorded nowhere.
+FACEBOOK_REEL = re.compile(r"facebook\.com/reels?/([0-9]+)", re.I)
+INSTAGRAM_POST = re.compile(r"instagram\.com/(?:[A-Za-z0-9_.]+/)?(?:p|reels?|tv)/([A-Za-z0-9_-]+)", re.I)
+FACEBOOK_POST = re.compile(r"facebook\.com/(?:share/[a-z]/|[A-Za-z0-9_.-]+/(?:videos|posts)/|watch/?\?(?:[^\s#]*?&)?v=)"
+                           r"|fb\.watch/[A-Za-z0-9_-]+", re.I)
 META_NOT_A_POST = "it names no one post (a profile's or a page's address): paste the post's own link"
+INSTAGRAM_UNREAD = ("not recorded: an Instagram link holds the post's shortcode, and the id publishing records "
+                    "an Instagram post by (its Graph media id) is read by no command a run has")
+FACEBOOK_UNREAD = ("not recorded: this Facebook address does not name a Reel by its video id; paste the Reel's own "
+                   "address, facebook.com/reel/<number>")
 SHORT_MAX_SECONDS = 180  # YouTube's longest Short
 FULL_SHARE, FULL_MAX_SHARE = 0.8, 1.25  # a full video's length against the song's
 UPLOAD_FAILED = ("failed", "rejected", "deleted")
@@ -1998,27 +2005,22 @@ def release_is_old(own_set: list[dict[str, Any]], release: dict[str, Any] | None
         return True
     if rel.get("status") == "committed" and bool(rel.get("date")) and str(rel["date"])[:10] < today:
         return True
-    return any(f.get("video_id") and not f.get("title") and f.get("state") not in ("rejected", "cancelled")
-               for f in own_set)
+    return any(imported(f) for f in own_set)
 
 
-def meta_post(url: str) -> tuple[str, str, str] | None:
-    """An Instagram or Facebook link's platform, post id and the address it is recorded under (pure); None
-    when it names no one post."""
-    for platform_name, pattern, address in META_POSTS:
-        m = pattern.search(url)
-        if not m:
-            continue
-        groups = m.groups()
-        if len(groups) == 3:
-            page, kind, post = groups
-            return platform_name, post, address.format(page=page, kind=kind.lower(), id=post)
-        if len(groups) == 2:
-            kind, post = groups
-            kind = "reel" if kind.lower().startswith("reel") else kind.lower()
-            return platform_name, post, address.format(kind=kind, id=post)
-        return platform_name, groups[0], address.format(id=groups[0])
-    return None
+def meta_post(url: str) -> dict[str, Any]:
+    """What an Instagram or Facebook link names (pure): its platform, and either the post id and address it
+    is recorded under (`record`), or why it is recorded nowhere (`why`)."""
+    m = FACEBOOK_REEL.search(url)
+    if m:
+        return {"platform": "facebook_page", "id": m.group(1), "url": f"https://www.facebook.com/reel/{m.group(1)}/",
+                "record": True}
+    m = INSTAGRAM_POST.search(url)
+    if m:
+        return {"platform": "instagram", "id": m.group(1), "record": False, "why": INSTAGRAM_UNREAD}
+    if FACEBOOK_POST.search(url):
+        return {"platform": "facebook_page", "id": None, "record": False, "why": FACEBOOK_UNREAD}
+    return {"platform": None, "id": None, "record": False, "why": META_NOT_A_POST}
 
 
 def links_in(text: str) -> tuple[list[str], list[str]]:
@@ -2042,10 +2044,8 @@ def links_window(offer: dict[str, Any], messages: list[dict[str, Any]]) -> dict[
 
     def answer(done: str | None) -> dict[str, Any]:
         urls = list(dict.fromkeys(meta))
-        posts = {u: meta_post(u) for u in urls}
         return {"done": done, "youtube": list(dict.fromkeys(youtube)), "meta": urls,
-                "meta_ids": list(dict.fromkeys(p[1] for p in posts.values() if p)),
-                "meta_unread": [u for u, p in posts.items() if p is None]}
+                "meta_ids": list(dict.fromkeys(p["id"] for u in urls if (p := meta_post(u))["record"]))}
 
     for msg in messages:
         at = ts(msg.get("at"))
@@ -2062,38 +2062,35 @@ def links_window(offer: dict[str, Any], messages: list[dict[str, Any]]) -> dict[
 
 
 def answer_state(offer: dict[str, Any], window: dict[str, Any], own_ids: set[str]) -> dict[str, Any]:
-    """What one answered links question settles (pure). Every link must be in the set (recorded) first:
-    a link not yet checked leaves it `pending` (the step runs `scan links`), one no role or destination can
-    take yet `blocked` (the owner clears it in Publishing; a later `scan links` records it), a refused one
-    `refused` (asked again in a later run a person starts, naming it). Clean, each kind it asked he did not
-    link was never published."""
+    """What one answered links question settles (pure). Every YouTube link must be in the set (recorded)
+    first: a link not yet checked leaves it `pending` (the step runs `scan links`), one no role or
+    destination can take yet `blocked` (the owner clears it in Publishing; a later `scan links` records it),
+    a refused one `refused` (asked again in a later run a person starts, naming it). A Facebook Reel's link
+    waits only until `scan links` has checked it once: whatever became of it there (recorded, no Facebook
+    destination, a conflict), a Meta post is no YouTube kind and never keeps one unsettled. Clean, each kind
+    it asked he did not link was never published."""
     if not window["done"]:
         return {"state": "open"}
     checked = (offer.get("links") or {}).get("checked") or {}
-    unheld = [v for v in [*window["youtube"], *window.get("meta_ids", [])] if v not in own_ids] \
-        + list(window.get("meta_unread", []))
+    unheld = [v for v in window["youtube"] if v not in own_ids]
+    unchecked_meta = [v for v in window.get("meta_ids", []) if v not in own_ids and v not in checked]
     if unheld:
         waiting = ("conflict", "destination")
-        refused = {v: checked[v] for v in unheld if checked.get(v) not in (None, "verified", "recorded", *waiting)}
-        if len(refused) == len(unheld):
+        refused = {v: checked[v] for v in unheld if checked.get(v) not in (None, "verified", *waiting)}
+        if len(refused) == len(unheld) and not unchecked_meta:
             return {"state": "refused", "refused": {link_address(v, window): why for v, why in refused.items()}}
-        todo = [v for v in unheld if v not in refused]
+        todo = [v for v in unheld if v not in refused] + unchecked_meta
         if all(checked.get(v) in waiting for v in todo):
             return {"state": "blocked", "ids": todo}
         return {"state": "pending", "ids": todo}
+    if unchecked_meta:
+        return {"state": "pending", "ids": unchecked_meta}
     return {"state": "answered", "settled": {k: "not-published" for k in offer.get("kinds") or []}}
 
 
 def link_address(key: str, window: dict[str, Any]) -> str:
-    """The address a checked link is named by to the owner (pure): a YouTube id as its short link, a Meta
-    post by the address it is recorded under, anything else as he pasted it."""
-    if key in window["youtube"]:
-        return f"https://youtu.be/{key}"
-    for url in window["meta"]:
-        post = meta_post(url)
-        if post and post[1] == key:
-            return post[2]
-    return key
+    """The address a checked YouTube link is named by to the owner (pure)."""
+    return f"https://youtu.be/{key}" if key in window["youtube"] else key
 
 
 def links_status(ctx: RunContext, own_set: list[dict[str, Any]], youtube_set: list[dict[str, Any]]) -> dict[str, Any]:
@@ -2263,25 +2260,23 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
                 refused[v] = why
             else:
                 ok.append(got)
-    # A Meta post's length and frame are not read (no read of the run reaches it): the recipe posts only
-    # its vertical cuts there, as Reels, so a linked post takes the Short's role, numbered after the first.
+    # A Facebook Reel's length and frame are not read (no read of the run reaches it), but its address says
+    # it is a Reel: the recipe's vertical cut, so it takes the Short's role, numbered after the first. A
+    # Meta link that cannot be recorded is reported (`meta_links`) and keeps nothing unsettled.
     meta_ok: dict[str, list[dict[str, Any]]] = {}
+    meta_checked: dict[str, str] = {}
     meta_seen: set[str] = set()
     for url in window["meta"]:
         post = meta_post(url)
-        if post is None:
-            refused[url] = META_NOT_A_POST
+        if not post["record"] or post["id"] in own_ids or post["id"] in meta_seen:
             continue
-        platform_name, post_id, address = post
-        if post_id in own_ids or post_id in meta_seen:
+        meta_seen.add(post["id"])
+        if post["id"] in others:
+            meta_checked[post["id"]] = f"the publishing queue holds it in {others[post['id']]}"
             continue
-        meta_seen.add(post_id)
-        if post_id in others:
-            refused[post_id] = f"the publishing queue holds it in {others[post_id]}"
-            continue
-        meta_ok.setdefault(platform_name, []).append(
-            {"video_id": post_id, "url": address, "format": "short", "story": False, "outcome": "outcome_unknown",
-             "platform": platform_name, "link": url})
+        meta_ok.setdefault(post["platform"], []).append(
+            {"video_id": post["id"], "url": post["url"], "format": "short", "story": False,
+             "outcome": "outcome_unknown", "platform": post["platform"], "link": url})
     release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
     title = release_title(ctx, release)
     data = destinations_read() if ok or meta_ok else {}
@@ -2295,7 +2290,7 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     idea = (release or {}).get("idea")
     entries = [publication_argv(c, role, ctx.spec_id, title, destination, idea if isinstance(idea, str) else None)
                for c, role, destination in found]
-    checked = {**refused, **{v: "destination" for p in problems for v in p["posts"]},
+    checked = {**refused, **meta_checked, **{v: "destination" for p in problems for v in p["posts"]},
                **{c["video_id"]: "recorded" if c.get("platform") else "verified" for c, _, _ in found},
                **{c["video_id"]: "conflict" for c in conflicts}}
     rec = {**strip(offer), "links": {"done_at": window["done"], "checked": checked}}
@@ -2315,20 +2310,31 @@ def scan_links(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
         said.append(f"{problem['code']}: nothing is recorded on {PLATFORM_NAMES.get(problem['platform'])}; "
                     f"{problem['error']}")
     if any(c.get("platform") for c, _, _ in found):
-        said.append("tell the owner that each Instagram or Facebook post is recorded as his word: he confirms it "
-                    "on the Publishing page, where it waits for him")
+        said.append("tell the owner that each Facebook Reel is recorded as his word: he confirms it on the "
+                    "Publishing page, where it waits for him")
     by_post = {c["video_id"]: (role, destination) for c, role, destination in found}
+    clash = {c["video_id"]: c for c in conflicts}
     meta_links = []
     for url in window["meta"]:
         post = meta_post(url)
-        entry: dict[str, Any] = {"url": url, "platform": post[0] if post else None,
-                                 "post_id": post[1] if post else None,
-                                 "recorded": bool(post and post[1] in by_post)}
-        if post and post[1] in by_post:
-            entry["role"] = by_post[post[1]][0]
-        elif post and post[1] in own_ids:
+        entry: dict[str, Any] = {"url": url, "platform": post["platform"], "post_id": post["id"],
+                                 "recorded": post["id"] in by_post}
+        if post["id"] in by_post:
+            entry["role"] = by_post[post["id"]][0]
+        elif post["id"] in own_ids:
             entry["already_recorded"] = True
+        elif not post["record"]:
+            entry["why"] = post["why"]
+        elif post["id"] in meta_checked:
+            entry["why"] = meta_checked[post["id"]]
+        elif post["id"] in clash:
+            entry["why"] = f"the set holds {clash[post['id']]['role']} in an item not yet out (role_conflicts)"
+        elif any(post["id"] in pr["posts"] for pr in problems):
+            entry["why"] = "no Facebook destination to record it to (destination_problem)"
         meta_links.append(entry)
+    if any("why" in m for m in meta_links):
+        said.append("tell the owner which Instagram or Facebook links were not recorded and why (`meta_links`): "
+                    "name them in the step's summary; nothing asks for them again")
     problem = problems[0] if len(problems) == 1 else ({"code": problems[0]["code"], "error": "; ".join(
         p["error"] for p in problems), "problems": problems} if problems else None)
     return {"offer": a.offer, "state": "answered", "publication_records": entries,
@@ -2366,8 +2372,13 @@ def scan_publications(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
     data, _ = scan_record(ctx)
     if candidate and not own_set and not found_under((data or {}).get("distrokid"), title):
         raise unconfirmed_candidate(ctx, candidate, title, "the publishing queue")
-    old = release_is_old(own_set, release, (data or {}).get("distrokid"),
-                         datetime.now(timezone.utc).date().isoformat())
+    distributor = (data or {}).get("distrokid") or {}
+    old = release_is_old(own_set, release, distributor, datetime.now(timezone.utc).date().isoformat())
+    # "New" rests on the distributor too: one not read in this run may since list the song, so a release
+    # nothing else makes old is not verified until it is read (the step reads it first).
+    read_at, start = ts(distributor.get("as_of")), ts(ctx.started())
+    distributor_fresh = read_at is not None and (start is None or read_at >= start) \
+        and distributor.get("state") not in (None, "not verified")
     owned = queue_owns(youtube_set)
     links = links_status(ctx, own_set, youtube_set) if old and not owned else NO_LINKS
     # The owner's links (an old release only): asked once per run a person started, for each kind the set
@@ -2396,7 +2407,8 @@ def scan_publications(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
                                    [{"label": LINKS_DONE, "action": "links-done", "subject": "*"}],
                                    kinds=due, run=ctx.run_id, meta=meta)
             links_out = {"offer": sent["offer"], "state": "asked", "kinds": due, "choices": sent["choices"]}
-    part = {"verified": not due, "as_of": records.now_iso(), "title_tokens": distrokid.tokens(title),
+    unsure = not old and not owned and not distributor_fresh
+    part = {"verified": not due and not unsure, "as_of": records.now_iso(), "title_tokens": distrokid.tokens(title),
             "read_in": made_in(ctx), "source": "publications",
             # This release's own set as the queue answered it in this read: `exposure` reads what went out
             # from it alone.
@@ -2420,8 +2432,11 @@ def scan_publications(ctx: RunContext, a: argparse.Namespace) -> dict[str, Any]:
                     f"scan end`, `cmr.py await --offer {links_out['offer']} --per-subject`, then `cmr.py scan "
                     f"begin` and `cmr.py scan links --offer {links_out['offer']}`")
     elif due:
-        said.append("this release is old and the owner has not given its links: what is out of it stays not "
-                    "verified until a run a person starts asks him")
+        said.append("this release is old and its links question is unanswered: what is out of it stays not "
+                    "verified until a run a person starts asks the owner")
+    elif unsure:
+        said.append("the distributor was not read in this run: run `cmr.py scan distrokid` first, then scan "
+                    "publications again, so a release already out there is asked for its links")
     result = {"youtube": part, "links": links_out, "next": "; ".join(said) or None}
     return {"dry_run": True, **result} if a.dry_run else result
 
