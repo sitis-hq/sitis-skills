@@ -210,7 +210,8 @@ is `not verified`, or a question to the owner.
   and one recorded from the owner's link, or held for him after the platform took it (`on_platform`), is
   out as the platform holds it. The part keeps the set as read (`publications`) for `exposure`, the
   title it was read under (`title_tokens`) and `source: publications`; a YouTube part an older scan wrote
-  from the channel is no read of the queue (not verified, and missing for every step that reads it). A
+  from the channel is no read of the queue (not verified, and missing for every step that reads it), and
+  the uploads its matcher placed in it count for nothing: only the set's publications say what is out. A
   new release's part is verified by the queue's answer once the distributor was read in the same run
   (the step reads it first) and, unless the queue holds its full video, the owner said whether it is a
   new version of a song already out: before

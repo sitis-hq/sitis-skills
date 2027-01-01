@@ -60,7 +60,7 @@ def compute(scan: dict[str, Any] | None, publications: list[dict[str, Any]], rel
     bound = title is not None
     title = title or (release or {}).get("title")
     if yt_ok and bound and yt.get("title_tokens") != tokens(title):
-        # The queue's part read under another title is no read of this song; what it found public or
+        # The queue's part read under another title is no read of this song; what its set holds public or
         # scheduled still counts as out (in doubt, an act is refused, never permitted).
         yt_ok = False
     if dk_ok and not _listed(dk_state) and (not isinstance(dk.get("title_tokens"), list) or
@@ -71,43 +71,37 @@ def compute(scan: dict[str, Any] | None, publications: list[dict[str, Any]], rel
               f"this release's title {title!r}: read it again", "as_of": dk.get("as_of")}
         dk_ok = False
 
-    # The format this release's set holds a video as, `long`, wins over a part's own list of it: a short
-    # song's full video runs under YouTube's 180-second Short limit, and a read that took it for a Short
-    # made a public song read as having no full video. An item only ever makes a video long.
+    # A video this release's set holds as `long` is its full video, whatever another item of the same video
+    # says: a short song's full video runs under YouTube's 180-second Short limit, and an item that took it
+    # for a Short must not make a public song read as having no full video. An item only ever makes a video
+    # long.
     recorded = {f["video_id"]: "long" for f in publications if f.get("video_id") and f.get("format") == "long"}
 
-    def entry(v: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
-        got = {k: v.get(k) for k in keys if k in v}
-        if v.get("video_id") in recorded:
-            got["format"] = recorded[v["video_id"]]
-        return got
-
-    # An item the queue holds public or scheduled is out, as the publication says (a handed-off one is
-    # scheduled, a published one public by the visibility it records). One whose visibility was never
-    # recorded (`on_platform`: recorded from the owner's link, or held for him after the platform took it)
-    # is out as the platform holds it: no step reads the channel to place it (the owner, 2026-12-24), and
-    # in doubt an act is refused, never permitted.
+    # What is out is what this release's set holds, and nothing else: no step reads the channel (the owner,
+    # 2026-12-24; ADR-897, ADR-1099), so a `public` or `scheduled` list an older scan kept in the part, its
+    # matcher's guesses, counts for nothing. An item public or scheduled is out as the publication says (a
+    # handed-off one is scheduled, a published one public by the visibility it records). One whose
+    # visibility was never recorded (`on_platform`: recorded from the owner's link, or held for him after
+    # the platform took it) is out as the platform holds it; in doubt an act is refused, never permitted.
     def held(f: dict[str, Any]) -> dict[str, Any]:
-        return {"video_id": f.get("video_id"), "format": f.get("format"), "title": f.get("title"),
+        vid = f.get("video_id")
+        return {"video_id": vid, "format": recorded.get(vid, f.get("format")), "title": f.get("title"),
                 "role": f.get("role"), **({"platform": f["platform"]} if f.get("platform") else {}),
                 **({"status": "on_platform"} if f.get("out") == "on_platform" else {})}
 
-    held_public = [held(f) for f in publications if f.get("out") in ("public", "on_platform")]
-    held_scheduled = [held(f) for f in publications if f.get("out") == "scheduled"]
     public: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for p in [*((yt or {}).get("public") or []), *held_public]:
-        vid = p.get("video_id")
-        if vid and vid not in seen:
+    for f in publications:
+        vid = f.get("video_id")
+        if f.get("out") in ("public", "on_platform") and vid and vid not in seen:
             seen.add(vid)
-            public.append(entry(p, ("video_id", "format", "published_at", "title", "story", "role", "platform",
-                                    "status")))
+            public.append(held(f))
     scheduled: list[dict[str, Any]] = []
-    for s in [*((yt or {}).get("scheduled") or []), *held_scheduled]:
-        vid = s.get("video_id")
-        if vid is None or vid not in seen:
+    for f in publications:
+        vid = f.get("video_id")
+        if f.get("out") == "scheduled" and (vid is None or vid not in seen):
             seen.add(vid)
-            scheduled.append(entry(s, ("video_id", "publish_at", "title", "format", "story", "role", "platform")))
+            scheduled.append(held(f))
     uncertain = [{k: f.get(k) for k in ("id", "role", "state", "out", "video_id")}
                  for f in publications if f.get("out") in UNCERTAIN]
 

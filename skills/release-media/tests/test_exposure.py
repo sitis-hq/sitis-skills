@@ -24,7 +24,7 @@ from test_release_media import SPEC, RunCase  # noqa: E402
 RUN = "2026-12-09T10:00:00.000Z"
 LATER = "2026-12-09T10:05:00.000Z"
 EARLIER = "2026-12-08T10:00:00.000Z"
-YT_EMPTY = {"verified": True, "as_of": LATER, "public": [], "scheduled": [], "private": []}
+YT_EMPTY = {"verified": True, "as_of": LATER}
 DK_ABSENT = {"state": "absent", "as_of": LATER, "title_tokens": []}
 QUEUE = {"source": "publications"}  # a part `scan publications` wrote
 
@@ -46,15 +46,16 @@ class Submit(unittest.TestCase):
     video never stands in for it, and a song public on the channel and absent on the distributor is the
     owner's question, never a silent pass."""
 
-    PUBLIC = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "long", "published_at": EARLIER}]}
+    PUBLIC = [fact("aaaaaaaaaa1", out="public")]
 
     def test_a_public_video_with_the_distributor_unread_refuses_the_submit(self):
         with self.assertRaises(Refusal) as e:
-            ex(self.PUBLIC, {"state": "not verified", "reason": "signed out", "as_of": LATER}, fresh_for="submit")
+            ex(YT_EMPTY, {"state": "not verified", "reason": "signed out", "as_of": LATER}, self.PUBLIC,
+               fresh_for="submit")
         self.assertEqual(e.exception.code, "EXPOSURE_NOT_VERIFIED")
 
     def test_youtube_done_and_the_distributor_absent_is_put_to_the_owner(self):
-        got = ex(self.PUBLIC, DK_ABSENT, fresh_for="submit")
+        got = ex(YT_EMPTY, DK_ABSENT, self.PUBLIC, fresh_for="submit")
         self.assertEqual((got["out"], got["submit"]), (True, "ask"))
 
     def test_absent_everywhere_is_submitted(self):
@@ -74,42 +75,23 @@ class Upload(unittest.TestCase):
         self.assertEqual((got["out"], got["upload"]), (True, "upload"))
 
     def test_shorts_alone_do_not_stop_the_full_videos_upload(self):
-        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "short", "published_at": EARLIER}]}
-        self.assertEqual(ex(yt, DK_ABSENT, fresh_for="upload")["upload"], "upload")
+        short = fact("aaaaaaaaaa1", out="public", fmt="short", role="short-9x16")
+        self.assertEqual(ex(YT_EMPTY, DK_ABSENT, [short], fresh_for="upload")["upload"], "upload")
 
     def test_a_full_video_public_or_scheduled_is_out(self):
-        for yt in ({**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "long", "published_at": EARLIER}]},
-                   {**YT_EMPTY, "scheduled": [{"video_id": "aaaaaaaaaa2", "format": "long",
-                                               "publish_at": "2027-01-15T15:00:00Z"}]}):
-            self.assertEqual(ex(yt, DK_ABSENT, fresh_for="upload")["upload"], "full-out")
+        for item in (fact("aaaaaaaaaa1", out="public"), fact("aaaaaaaaaa2", out="scheduled", state="handed_off")):
+            self.assertEqual(ex(YT_EMPTY, DK_ABSENT, [item], fresh_for="upload")["upload"], "full-out")
 
-    # A short song's full video runs under YouTube's 180-second Short limit; a scan's reading of it as a Short
-    # never hides what this release's set holds it as: the item it published as its full video says long.
-    def test_the_sets_format_wins_over_the_channels_reading_of_the_same_video(self):
-        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "short", "published_at": EARLIER}]}
-        got = ex(yt, DK_ABSENT, [fact("aaaaaaaaaa1")], fresh_for="upload")
+    # A short song's full video runs under YouTube's 180-second Short limit: an item of the set that took it
+    # for a Short never hides the item that published it as the full video, which says long.
+    def test_a_long_item_of_a_video_wins_over_a_short_item_of_it(self):
+        items = [fact("aaaaaaaaaa1", out="public", fmt="short", role="short-9x16"), fact("aaaaaaaaaa1", out="public")]
+        got = ex(YT_EMPTY, DK_ABSENT, items, fresh_for="upload")
         self.assertEqual((got["upload"], got["public"][0]["format"]), ("full-out", "long"))
 
-    def test_an_item_without_a_format_leaves_the_channels(self):
-        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "short", "published_at": EARLIER}]}
-        self.assertEqual(ex(yt, DK_ABSENT, [fact("aaaaaaaaaa1", fmt=None)], fresh_for="upload")["upload"], "upload")
-
-    def test_a_short_item_stays_a_short(self):
-        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "short", "published_at": EARLIER}]}
-        got = ex(yt, DK_ABSENT, [fact("aaaaaaaaaa1", fmt="short", role="short-9x16")], fresh_for="upload")
-        self.assertEqual(got["upload"], "upload")
-
-    def test_a_short_item_never_hides_a_full_video_the_scan_read_as_long(self):
-        # A scan's own "is the song" may be recorded short for a short song's full video: the set only ever
-        # makes a video long.
-        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "long", "published_at": EARLIER}]}
-        got = ex(yt, DK_ABSENT, [fact("aaaaaaaaaa1", fmt="short", role="short-9x16")], fresh_for="upload")
-        self.assertEqual(got["upload"], "full-out")
-
-    def test_a_scheduled_full_video_the_channel_read_as_a_short_is_the_sets(self):
-        yt = {**YT_EMPTY, "scheduled": [{"video_id": "aaaaaaaaaa1", "format": "short",
-                                         "publish_at": "2027-01-15T15:00:00Z"}]}
-        self.assertEqual(ex(yt, DK_ABSENT, [fact("aaaaaaaaaa1")], fresh_for="upload")["upload"], "full-out")
+    def test_an_item_without_a_format_is_no_full_video(self):
+        self.assertEqual(ex(YT_EMPTY, DK_ABSENT, [fact("aaaaaaaaaa1", out="public", fmt=None)],
+                            fresh_for="upload")["upload"], "upload")
 
 
 class Publications(unittest.TestCase):
@@ -176,6 +158,24 @@ class Queue(unittest.TestCase):
         self.assertIs(ex(YT_EMPTY, DK_ABSENT, [fact("aaaaaaaaaa1", out="private")])["out"], False)
 
 
+class NoChannelLists(unittest.TestCase):
+    """No step reads the channel (the owner, 2026-12-24; ADR-897, ADR-1099): the `public` and `scheduled` lists
+    an older `scan youtube` kept in the part were its matcher's guesses, and a guess is no fact of what is out.
+    Only the set's publications count."""
+
+    LONG = {"video_id": "aaaaaaaaaa1", "format": "long", "published_at": EARLIER}
+
+    def test_a_parts_own_public_or_scheduled_list_counts_nothing(self):
+        for lists in ({"public": [self.LONG]}, {"scheduled": [{**self.LONG, "publish_at": "2027-01-15T15:00:00Z"}]}):
+            got = ex({**YT_EMPTY, **QUEUE, **lists}, DK_ABSENT, fresh_for="upload")
+            self.assertEqual((got["out"], got["public"], got["scheduled"], got["upload"]),
+                             (False, [], [], "upload"), lists)
+
+    def test_an_older_channel_parts_list_names_nothing_out(self):
+        got = ex({**YT_EMPTY, "public": [self.LONG]}, DK_ABSENT)
+        self.assertEqual((got["out"], got["public"]), (False, []))
+
+
 class Rules(unittest.TestCase):
     def test_nothing_read_is_not_verified_never_not_out(self):
         got = ex()
@@ -191,13 +191,11 @@ class Rules(unittest.TestCase):
                          "not verified")
 
     def test_a_public_video_is_out(self):
-        yt = {**YT_EMPTY, "public": [{"video_id": "aaaaaaaaaa1", "format": "long", "published_at": EARLIER}]}
-        got = ex(yt, None)
+        got = ex(YT_EMPTY, None, [fact("aaaaaaaaaa1", out="public")])
         self.assertEqual((got["out"], got["public"][0]["video_id"]), (True, "aaaaaaaaaa1"))
 
     def test_a_scheduled_video_is_out(self):
-        yt = {**YT_EMPTY, "scheduled": [{"video_id": "aaaaaaaaaa2", "publish_at": "2026-12-20T00:00:00Z"}]}
-        got = ex(yt, DK_ABSENT)
+        got = ex(YT_EMPTY, DK_ABSENT, [fact("aaaaaaaaaa2", out="scheduled", state="handed_off")])
         self.assertEqual((got["out"], got["scheduled"][0]["video_id"]), (True, "aaaaaaaaaa2"))
 
     def test_any_listing_on_the_distributor_is_out_whatever_its_state(self):
@@ -264,11 +262,15 @@ class Command(RunCase):
         # A part an older scan wrote from the channel's uploads, with or without the publications, is no read
         # of the queue: what went out is the publications' as `scan publications` read them.
         bound = {"title_tokens": ["night", "bus"]}
-        for channel_part in (YT_EMPTY, {**YT_EMPTY, "publications": [], **bound}):
+        # Nor does what its matcher found public count as out: a title and a length only guessed the song.
+        guessed = {"public": [{"video_id": "aaaaaaaaaa5", "format": "long", "published_at": EARLIER}]}
+        for channel_part in (YT_EMPTY, {**YT_EMPTY, "publications": [], **bound},
+                             {**YT_EMPTY, "publications": [], **bound, **guessed}):
             r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": channel_part, "distrokid": {**DK_ABSENT, **bound},
                                            "generation": 1})
             code, out = r.cmr("exposure")
-            self.assertEqual((code, out["out"], out["verified"]["youtube"]), (0, "not verified", False), out)
+            self.assertEqual((code, out["out"], out["verified"]["youtube"], out["public"]),
+                             (0, "not verified", False, []), out)
         r.put(f"publish-scan:{SPEC}", {"v": 1, "youtube": {**YT_EMPTY, "publications": [], **bound, **QUEUE},
                                        "distrokid": {**DK_ABSENT, **bound}, "generation": 1})
         code, out = r.cmr("exposure")

@@ -52,8 +52,13 @@ def legacy(r: Run, files: dict[str, tuple[int, int]], *, model: str | None = "na
 
 def scanned(r: Run, *, public: list | None = None, scheduled: list | None = None, dk: str = "absent",
             youtube: bool = True, as_of: str = FAR) -> None:
-    yt = {"verified": True, "as_of": as_of, "public": public or [], "scheduled": scheduled or [], "private": [],
-          "publications": [], "title_tokens": ["night", "bus"],  # read under the release's bound title
+    # What is out is this release's set as `scan publications` read it: each video given is an item of it.
+    items = [{"id": f"p-{v['video_id']}", "role": "full-16x9", "state": state, "out": out, "format": "long",
+              "video_id": v["video_id"], "title": "Night Bus"}
+             for vs, out, state in ((public, "public", "published"), (scheduled, "scheduled", "handed_off"))
+             for v in vs or []]
+    yt = {"verified": True, "as_of": as_of, "publications": items,
+          "title_tokens": ["night", "bus"],  # read under the release's bound title
           "source": "publications"}
     r.put(SCAN_KEY, {"v": 1, "generation": 1, **({"youtube": yt} if youtube else {}),
                      "distrokid": {"state": dk, "as_of": as_of, "title_tokens": ["night", "bus"],

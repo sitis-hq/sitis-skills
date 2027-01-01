@@ -1164,8 +1164,8 @@ def exposure_now(ctx: RunContext, fresh_for: str | None = None, since: str | Non
     release, _ = raw_record(ctx, f"release:{ctx.spec_id}")
     # What went out is the publications' (ADR-689), as `scan publications` read this release's set; no
     # `publish:` record decides it. A YouTube part an older scan wrote from the channel's uploads is no read
-    # of the queue, so it is not verified until a step reads the queue (no fallback for older data), though
-    # what it found public or scheduled still counts as out.
+    # of the queue, so it is not verified until a step reads the queue (no fallback for older data), and
+    # what its matcher found public or scheduled counts for nothing (`exposure.compute`).
     yt = (scan or {}).get("youtube")
     if isinstance(yt, dict) and yt.get("source") != "publications":
         scan = {**scan, "youtube": {**yt, "verified": False}}
