@@ -78,7 +78,7 @@ def compute(scan: dict[str, Any] | None, publications: list[dict[str, Any]], rel
     recorded = {f["video_id"]: "long" for f in publications if f.get("video_id") and f.get("format") == "long"}
 
     # What is out is what this release's set holds, and nothing else: no step reads the channel (the owner,
-    # 2026-12-24; ADR-897, ADR-1099), so a `public` or `scheduled` list an older scan kept in the part, its
+    # 2026-12-24; ADR-1099, ADR-1816), so a `public` or `scheduled` list an older scan kept in the part, its
     # matcher's guesses, counts for nothing. An item public or scheduled is out as the publication says (a
     # handed-off one is scheduled, a published one public by the visibility it records). One whose
     # visibility was never recorded (`on_platform`: recorded from the owner's link, or held for him after

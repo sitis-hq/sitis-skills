@@ -88,6 +88,10 @@ class Upload(unittest.TestCase):
         items = [fact("aaaaaaaaaa1", out="public", fmt="short", role="short-9x16"), fact("aaaaaaaaaa1", out="public")]
         got = ex(YT_EMPTY, DK_ABSENT, items, fresh_for="upload")
         self.assertEqual((got["upload"], got["public"][0]["format"]), ("full-out", "long"))
+        scheduled = [fact("aaaaaaaaaa1", out="scheduled", state="handed_off", fmt="short", role="short-9x16"),
+                     fact("aaaaaaaaaa1", out="scheduled", state="handed_off")]
+        got = ex(YT_EMPTY, DK_ABSENT, scheduled, fresh_for="upload")
+        self.assertEqual((got["upload"], got["scheduled"][0]["format"]), ("full-out", "long"))
 
     def test_an_item_without_a_format_is_no_full_video(self):
         self.assertEqual(ex(YT_EMPTY, DK_ABSENT, [fact("aaaaaaaaaa1", out="public", fmt=None)],
